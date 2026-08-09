@@ -780,6 +780,7 @@ static int pm8xxx_xoadc_parse_channel(struct device *dev,
 	ch->calibration = VADC_CALIB_ABSOLUTE;
 	/* Everyone seems to use default ("type 2") decimation */
 	ch->decimation = VADC_DEF_DECIMATION;
+	ch->amux_ip_rsv = hwchan->amux_ip_rsv;
 
 	if (!fwnode_property_read_u32(fwnode, "qcom,ratiometric", &rsv)) {
 		ch->calibration = VADC_CALIB_RATIOMETRIC;
