@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/fujitsu,m10mo.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Fujitsu M10MO camera image signal processor
+
+maintainers:
+  - Alexandre MINETTE <contact@alex-min.fr>
+
+description:
+  The M10MO controls a camera module through category registers over I2C
+  and delivers image data over MIPI CSI-2.
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    const: fujitsu,m10mo
+
+  reg:
+    const: 0x1f
+
+  clocks:
+    maxItems: 1
+
+  clock-names:
+    const: mclk
+
+  vddcore-supply:
+    description: ISP core supply.
+
+  vddd-supply:
+    description: Camera digital supply.
+
+  vddio-supply:
+    description: Host I/O supply.
+
+  mipi-vdd-supply:
+    description: Optional MIPI interface supply.
+
+  ana-enable-gpios:
+    description: Analog supply enable.
+    maxItems: 1
+
+  af-enable-gpios:
+    description: Autofocus supply enable.
+    maxItems: 1
+
+  reset-gpios:
+    description: Module reset control.
+    maxItems: 1
+
+  isp-irq-gpios:
+    description: Firmware interrupt indication, polled by the host.
+    maxItems: 1
+
+  port:
+    $ref: /schemas/graph.yaml#/properties/port
+    description: MIPI CSI-2 image output.
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - clock-names
+  - vddcore-supply
+  - vddd-supply
+  - vddio-supply
+  - ana-enable-gpios
+  - af-enable-gpios
+  - reset-gpios
+  - isp-irq-gpios
+  - port
+
+unevaluatedProperties: false
