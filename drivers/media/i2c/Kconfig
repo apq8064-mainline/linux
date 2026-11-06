@@ -169,6 +169,16 @@ config VIDEO_IMX214
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx214.
 
+config VIDEO_M10MO
+	tristate "Fujitsu M10MO ISP sensor support"
+	depends on I2C
+	help
+	  This is a Video4Linux2 sensor-subdev driver for the Fujitsu
+	  M10MO ISP, as used in the Samsung Galaxy S4 (jflte) rear
+	  camera (Samsung S5K3H5 behind the ISP, O13/S13 module
+	  variants). The host talks category registers over I2C and
+	  receives YUV422 (NV21-like) over MIPI CSI-2.
+
 config VIDEO_IMX219
 	tristate "Sony IMX219 sensor support"
 	select V4L2_CCI_I2C
