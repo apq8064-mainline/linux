@@ -22319,6 +22319,7 @@ QUALCOMM MSM8960 CAMERA RECEIVER
 M:	Alexandre MINETTE <contact@alex-min.fr>
 L:	linux-media@vger.kernel.org
 S:	Maintained
+F:	Documentation/devicetree/bindings/media/qcom,msm8960-camera-blocks.yaml
 F:	Documentation/devicetree/bindings/media/qcom,msm8960-camss.yaml
 F:	drivers/media/platform/qcom/msm8960-camss.c
 
