@@ -1732,6 +1732,22 @@
 			qcom,ncb = <2>;
 		};
 
+		vfe_iommu: iommu@7900000 {
+			compatible = "qcom,apq8064-iommu";
+			#iommu-cells = <1>;
+			clock-names =
+			    "smmu_pclk",
+			    "iommu_clk";
+			clocks =
+			    <&mmcc SMMU_AHB_CLK>,
+			    <&mmcc VFE_AXI_CLK>;
+			reg = <0x07900000 0x100000>;
+			interrupts =
+			    <GIC_SPI 86 IRQ_TYPE_LEVEL_HIGH>,
+			    <GIC_SPI 85 IRQ_TYPE_LEVEL_HIGH>;
+			qcom,ncb = <2>;
+		};
+
 		gfx3d: iommu@7c00000 {
 			compatible = "qcom,apq8064-iommu";
 			#iommu-cells = <1>;
