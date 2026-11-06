@@ -22320,6 +22320,7 @@ M:	Alexandre MINETTE <contact@alex-min.fr>
 L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/media/qcom,msm8960-camss.yaml
+F:	drivers/media/platform/qcom/msm8960-camss.c
 
 QUALCOMM NAND CONTROLLER DRIVER
 M:	Manivannan Sadhasivam <mani@kernel.org>

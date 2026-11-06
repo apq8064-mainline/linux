@@ -5,3 +5,18 @@ comment "Qualcomm media platform drivers"
 source "drivers/media/platform/qcom/camss/Kconfig"
 source "drivers/media/platform/qcom/iris/Kconfig"
 source "drivers/media/platform/qcom/venus/Kconfig"
+
+config VIDEO_MSM8960_CAMSS
+	tristate "Qualcomm MSM8960/APQ8064 camera datapath"
+	depends on OF
+	select VIDEOBUF2_DMA_CONTIG
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_FWNODE
+	help
+	  CSIPHY 2.0 / CSID 2.0 / ISPIF 2.0 / VFE 3.3 datapath for
+	  MSM8960-class SoCs, exposing a V4L2 video node. Validated on
+	  the Samsung Galaxy S4 (jflte) rear camera (Fujitsu M10MO ISP,
+	  NV21 over RDI).
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called msm8960-camss.
