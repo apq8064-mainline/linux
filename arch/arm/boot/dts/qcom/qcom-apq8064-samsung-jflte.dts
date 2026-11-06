@@ -213,7 +213,113 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&spk_en_state>, <&hp_det_state>;
 	};
+
+	/* CSIPHY 2.0 + CSID 2.0 + ISPIF 2.0 + VFE 3.3 datapath for the
+	 * rear camera (drivers/media/platform/qcom/msm8960-camss.c).
+	 * Ranges must not overlap: VFE, then the whole CSI block
+	 * (CSID @ +0x000, ISPIF @ +0x800, CSIPHY @ +0xc00).
+	 */
+	camss: camss@4500000 {
+		compatible = "qcom,msm8960-camss";
+		reg = <0x04500000 0x100000>,
+		      <0x04800000 0x1000>;
+
+		clocks = <&mmcc VFE_CLK>,
+			 <&mmcc VFE_AHB_CLK>,
+			 <&mmcc VFE_AXI_CLK>,
+			 <&mmcc VFE_CSI_CLK>,
+			 <&mmcc CSI_AHB_CLK>,
+			 <&mmcc CSI0_CLK>,
+			 <&mmcc CSI0_SRC>,
+			 <&mmcc CSI0_PHY_CLK>,
+			 <&mmcc CSI_PIX_CLK>,
+			 <&mmcc CSI_RDI_CLK>,
+			 <&mmcc CSI_PIX1_CLK>,
+			 <&mmcc CSI_RDI1_CLK>,
+			 <&mmcc CSI_RDI2_CLK>,
+			 <&mmcc CSIPHYTIMER_SRC>,
+			 <&mmcc CSIPHY0_TIMER_CLK>;
+		clock-names = "vfe", "vfe_ahb", "vfe_axi", "vfe_csi",
+			      "csi_ahb", "csi0", "csi0_src", "csi0_phy",
+			      "csi_pix", "csi_rdi",
+			      "csi_pix1", "csi_rdi1", "csi_rdi2",
+			      "csiphy_timer_src", "csiphy_timer";
+
+		resets = <&mmcc VFE_RESET>,
+			 <&mmcc VFE_CSI_RESET>,
+			 <&mmcc CSI0_RESET>,
+			 <&mmcc CSIPHY0_RESET>;
+
+		port {
+			camss_ep: endpoint {
+				remote-endpoint = <&m10mo_ep>;
+			};
+		};
+	};
 };
+
+&gsbi4_i2c {
+	/* The rear camera FPC hangs off these I2C lines through the
+	 * camera analog switch, so the bus has a second pin state:
+	 * "cam" routes TLMM GPIO 12/13 to the camera. The states live
+	 * on the adapter because it owns the pins; the m10mo driver
+	 * selects them on the adapter's pinctrl handle (selecting a
+	 * state that references the pins from its own device fails:
+	 * the pins are already requested by the adapter).
+	 */
+	pinctrl-names = "default", "cam";
+	pinctrl-0 = <&i2c4_default_state>;
+	pinctrl-1 = <&gsbi4_cam_i2c_state>;
+
+	/* Fujitsu M10MO ISP (rear camera); S5K3H5 behind it. The I2C
+	 * route goes through the camera analog switch (TLMM-driven,
+	 * handled by the driver before first contact).
+	 *
+	 * Power wiring mirrors cam_ldo_power_on() in the downstream
+	 * board-8064-camera.c: CAM_SENSOR_2.8 V is PM8921 GPIO32
+	 * (GPIO_CAM_A_EN2; on rev < 6 it was GPIO5, shared with the
+	 * front camera - on this board rev that pin is the panel LDI
+	 * select and must be left alone) and CAM_HOST_1p8 is PM8917
+	 * L35 (rev 0 used LVS5).
+	 */
+	m10mo: m10mo@1f {
+		compatible = "fujitsu,m10mo";
+		reg = <0x1f>;
+
+		vddcore-supply = <&pm8921_s8>;
+		vddd-supply = <&pm8921_l28>;
+		vddio-supply = <&pm8917_l35>;
+		mipi-vdd-supply = <&pm8921_l2>;
+
+		ana-enable-gpios = <&pm8921_gpio 32 GPIO_ACTIVE_HIGH>;
+		af-enable-gpios = <&pm8921_gpio 15 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&pm8921_gpio 6 GPIO_ACTIVE_HIGH>;
+		isp-irq-gpios = <&pm8921_gpio 24 GPIO_ACTIVE_HIGH>;
+
+		clocks = <&mmcc CAMCLK0_CLK>;
+		clock-names = "mclk";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_mclk0_state>, <&cam_reset_state>,
+			    <&cam_ana_en_state>, <&cam_af_en_state>,
+			    <&cam_isp_int_state>;
+
+		/* Sensor is mounted rotated; userland rotates via the
+		 * standard camera controls. 90 shows upside-down in Plasma
+		 * (i.e. 180 off from correct); 270 is the empirical
+		 * calibration.
+		 */
+		rotation = <270>;
+		orientation = <1>; /* back camera */
+
+		port {
+			m10mo_ep: endpoint {
+				remote-endpoint = <&camss_ep>;
+			};
+		};
+	};
+};
+
 
 &gsbi6 {
 	qcom,mode = <GSBI_PROT_UART_W_FC>;
@@ -269,6 +375,14 @@
 		regulator-name = "8917_l34";
 		regulator-min-microvolt = <2200000>;
 		regulator-max-microvolt = <2200000>;
+	};
+
+	/* Rear camera host IO supply (CAM_HOST_1p8). */
+	pm8917_l35: regulator-l35 {
+		compatible = "qcom,pm8917-l35";
+		regulator-name = "8917_l35";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
 	};
 };
 
@@ -429,7 +543,7 @@
 
 		pm8921_l28: l28 {
 			regulator-min-microvolt = <1050000>;
-			regulator-max-microvolt = <1050000>;
+			regulator-max-microvolt = <1200000>;
 			bias-pull-down;
 		};
 
@@ -524,9 +638,15 @@
 		};
 
 		pm8921_s8: s8 {
-			regulator-min-microvolt = <2200000>;
-			regulator-max-microvolt = <2200000>;
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
 			qcom,switch-mode-frequency = <1600000>;
+			/* Downstream forces HPM (PWM); the AUTO default
+			 * lets the RPM park the rail in LPM at camera-idle
+			 * load and switch modes under the monitor
+			 * transition's load step.
+			 */
+			qcom,force-mode = <2>;
 		};
 	};
 };
@@ -562,6 +682,16 @@
 
 &gsbi3 {
 	qcom,mode = <GSBI_PROT_I2C>;
+	status = "okay";
+};
+
+&gsbi4 {
+	qcom,mode = <GSBI_PROT_I2C>;
+	status = "okay";
+};
+
+&gsbi4_i2c {
+	clock-frequency = <100000>;
 	status = "okay";
 };
 
@@ -678,6 +808,48 @@
 		power-source = <PM8921_GPIO_S4>;
 	};
 
+	/*
+	 * Rear camera PMIC GPIOs. The bias-disable (or any bias) entry is
+	 * what clears the hardware disable bit - plain gpiolib direction
+	 * requests alone leave these pins tristated, which silently kept
+	 * the reset, analog-enable and AF lines undriven.
+	 */
+	cam_reset_state: cam-reset-state {
+		pins = "gpio6";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <PM8921_GPIO_S4>;
+		drive-push-pull;
+		bias-disable;
+		output-low;
+	};
+
+	cam_ana_en_state: cam-ana-en-state {
+		pins = "gpio32";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <PM8921_GPIO_S4>;
+		drive-push-pull;
+		bias-disable;
+		output-low;
+	};
+
+	cam_af_en_state: cam-af-en-state {
+		pins = "gpio15";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <PM8921_GPIO_S4>;
+		drive-push-pull;
+		bias-disable;
+		output-low;
+	};
+
+	/* M10MO ISP interrupt (downstream gpio_in_param: input, no pull). */
+	cam_isp_int_state: cam-isp-int-state {
+		pins = "gpio24";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		input-enable;
+		bias-disable;
+		power-source = <PM8921_GPIO_S4>;
+	};
+
 	cdc_reset_state: cdc-reset-state {
 		pins = "gpio38";
 		function = PMIC_GPIO_FUNC_NORMAL;
@@ -736,6 +908,7 @@
 };
 
 &tlmm_pinmux {
+
 	hp_det_state: hp-det-state {
 		pins = "gpio81";
 		function = "gpio";
@@ -833,3 +1006,8 @@
 
        status = "okay";
 };
+
+/* The per-block nodes stay disabled: the camss@4500000 node owns the
+ * whole datapath (CSIPHY/CSID/ISPIF/VFE register ranges) for the
+ * msm8960-camss driver.
+ */
