@@ -138,13 +138,30 @@
 		pins = "gpio12", "gpio13";
 		function = "gsbi4";
 		drive-strength = <16>;
-		bias-disable;
+		bias-pull-up;
+	};
+
+	/* Same GSBI4 I2C lines routed through the camera analog
+	 * switch to the rear camera FPC (samsung jflte).
+	 */
+	gsbi4_cam_i2c_state: gsbi4-cam-i2c-state {
+		pins = "gpio12", "gpio13";
+		function = "gsbi4_cam_i2c";
+		drive-strength = <16>;
+		bias-pull-up;
 	};
 
 	i2c4_sleep_state: i2c4-sleep-state {
 		pins = "gpio12", "gpio13";
 		function = "gpio";
 		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_mclk0_state: cam-mclk0-state {
+		pins = "gpio5";
+		function = "cam_mclk";
+		drive-strength = <16>;
 		bias-disable;
 	};
 
