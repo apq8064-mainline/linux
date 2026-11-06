@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/qcom,msm8960-camera-blocks.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm MSM8960 camera receiver blocks
+
+maintainers:
+  - Alexandre MINETTE <contact@alex-min.fr>
+
+description:
+  Individual CSIPHY, CSID, ISPIF and VFE blocks of the MSM8960 camera
+  subsystem. These nodes remain disabled when a combined camera receiver
+  node owns their register ranges.
+
+properties:
+  compatible:
+    enum:
+      - qcom,msm8960-csiphy
+      - qcom,msm8960-csid
+      - qcom,msm8960-ispif
+      - qcom,msm8960-vfe
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    minItems: 3
+    maxItems: 4
+
+  clock-names:
+    minItems: 3
+    maxItems: 4
+
+  resets:
+    minItems: 1
+    maxItems: 2
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+  - clock-names
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: qcom,msm8960-csiphy
+    then:
+      properties:
+        clocks:
+          minItems: 4
+          maxItems: 4
+        clock-names:
+          items:
+            - const: timer_src
+            - const: timer
+            - const: phy
+            - const: ahb
+        resets:
+          minItems: 1
+          maxItems: 1
+      required:
+        - resets
+  - if:
+      properties:
+        compatible:
+          const: qcom,msm8960-csid
+    then:
+      properties:
+        clocks:
+          minItems: 4
+          maxItems: 4
+        clock-names:
+          items:
+            - const: ahb
+            - const: core
+            - const: src
+            - const: phy
+        resets:
+          minItems: 1
+          maxItems: 1
+      required:
+        - resets
+  - if:
+      properties:
+        compatible:
+          const: qcom,msm8960-ispif
+    then:
+      properties:
+        clocks:
+          minItems: 3
+          maxItems: 3
+        clock-names:
+          items:
+            - const: ahb
+            - const: pix
+            - const: rdi
+        resets: false
+  - if:
+      properties:
+        compatible:
+          const: qcom,msm8960-vfe
+    then:
+      properties:
+        clocks:
+          minItems: 4
+          maxItems: 4
+        clock-names:
+          items:
+            - const: core
+            - const: ahb
+            - const: axi
+            - const: csi
+        resets:
+          minItems: 2
+          maxItems: 2
+      required:
+        - resets
+
+additionalProperties: false
