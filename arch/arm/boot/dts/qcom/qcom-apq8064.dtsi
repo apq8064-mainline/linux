@@ -4,6 +4,7 @@
 #include <dt-bindings/clock/qcom,gcc-msm8960.h>
 #include <dt-bindings/clock/qcom,lcc-msm8960.h>
 #include <dt-bindings/reset/qcom,gcc-msm8960.h>
+#include <dt-bindings/reset/qcom,mmcc-msm8960.h>
 #include <dt-bindings/clock/qcom,mmcc-msm8960.h>
 #include <dt-bindings/reset/qcom,mmcc-msm8960.h>
 #include <dt-bindings/clock/qcom,rpmcc.h>
@@ -2145,6 +2146,62 @@
 					};
 				};
 			};
+		};
+
+		csiphy0: csiphy@4800c00 {
+			compatible = "qcom,msm8960-csiphy";
+			reg = <0x04800c00 0x100>;
+			interrupts = <GIC_SPI 139 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmcc CSIPHYTIMER_SRC>,
+				 <&mmcc CSIPHY0_TIMER_CLK>,
+				 <&mmcc CSI0_PHY_CLK>,
+				 <&mmcc CSI_AHB_CLK>;
+			clock-names = "timer_src", "timer", "phy", "ahb";
+			resets = <&mmcc CSIPHY0_RESET>;
+			status = "disabled";
+		};
+
+		csid0: csid@4800000 {
+			compatible = "qcom,msm8960-csid";
+			reg = <0x04800000 0x100>;
+			interrupts = <GIC_SPI 84 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmcc CSI_AHB_CLK>,
+				 <&mmcc CSI0_CLK>,
+				 <&mmcc CSI0_SRC>,
+				 <&mmcc CSI0_PHY_CLK>;
+			clock-names = "ahb", "core", "src", "phy";
+			resets = <&mmcc CSI0_RESET>;
+			status = "disabled";
+		};
+
+		ispif: ispif@4800800 {
+			compatible = "qcom,msm8960-ispif";
+			reg = <0x04800800 0x300>;
+			interrupts = <GIC_SPI 167 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmcc CSI_AHB_CLK>,
+				 <&mmcc CSI_PIX_CLK>,
+				 <&mmcc CSI_RDI_CLK>;
+			clock-names = "ahb", "pix", "rdi";
+			status = "disabled";
+		};
+
+		vfe: vfe@4500000 {
+			compatible = "qcom,msm8960-vfe";
+			reg = <0x04500000 0x100000>;
+			interrupts = <GIC_SPI 48 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmcc VFE_CLK>,
+				 <&mmcc VFE_AHB_CLK>,
+				 <&mmcc VFE_AXI_CLK>,
+				 <&mmcc VFE_CSI_CLK>;
+			clock-names = "core", "ahb", "axi", "csi";
+			resets = <&mmcc VFE_RESET>,
+				 <&mmcc VFE_CSI_RESET>;
+			/* No iommus property: the msm8960-camss driver programs
+			 * raw physical buffer addresses. A translated domain
+			 * with no mapping makes every VFE AXI write fault (seen
+			 * as ISPIF RDI0 overflow irq bit 25).
+			 */
+			status = "disabled";
 		};
 	};
 };
