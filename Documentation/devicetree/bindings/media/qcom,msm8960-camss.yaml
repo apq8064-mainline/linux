@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/qcom,msm8960-camss.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm MSM8960 camera subsystem
+
+maintainers:
+  - Alexandre MINETTE <contact@alex-min.fr>
+
+description:
+  Camera receiver combining CSIPHY 2.0, CSID 2.0, ISPIF 2.0 and VFE 3.3.
+  The CSI register resource contains CSID, ISPIF and CSIPHY subregions.
+
+properties:
+  compatible:
+    const: qcom,msm8960-camss
+
+  reg:
+    items:
+      - description: VFE registers
+      - description: CSI registers
+
+  clocks:
+    maxItems: 15
+
+  clock-names:
+    items:
+      - const: vfe
+      - const: vfe_ahb
+      - const: vfe_axi
+      - const: vfe_csi
+      - const: csi_ahb
+      - const: csi0
+      - const: csi0_src
+      - const: csi0_phy
+      - const: csi_pix
+      - const: csi_rdi
+      - const: csi_pix1
+      - const: csi_rdi1
+      - const: csi_rdi2
+      - const: csiphy_timer_src
+      - const: csiphy_timer
+
+  resets:
+    items:
+      - description: VFE reset
+      - description: VFE CSI reset
+      - description: CSI0 reset
+      - description: CSIPHY0 reset
+
+  port:
+    $ref: /schemas/graph.yaml#/properties/port
+    description: CSI-2 input connected to the camera module.
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - clock-names
+  - resets
+  - port
+
+additionalProperties: false
