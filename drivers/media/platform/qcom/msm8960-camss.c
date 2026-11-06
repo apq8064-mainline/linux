@@ -1,0 +1,1003 @@
+// SPDX-License-Identifier: GPL-2.0
+/* Set clock rates while the branches are disabled to avoid hanging MMSS. */
+
+#include <linux/bits.h>
+#include <linux/clk.h>
+#include <linux/delay.h>
+#include <linux/dma-mapping.h>
+#include <linux/io.h>
+#include <linux/kthread.h>
+#include <linux/ktime.h>
+#include <linux/list.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/of_device.h>
+#include <linux/platform_device.h>
+#include <linux/reset.h>
+#include <linux/slab.h>
+#include <linux/spinlock.h>
+
+#include <media/v4l2-async.h>
+#include <media/v4l2-device.h>
+#include <media/v4l2-fh.h>
+#include <media/v4l2-ioctl.h>
+#include <media/v4l2-subdev.h>
+#include <media/media-device.h>
+#include <media/media-entity.h>
+#include <media/videobuf2-dma-contig.h>
+#include <media/videobuf2-v4l2.h>
+#include <linux/of_graph.h>
+
+#define CSID_RESET_RETRIES	1000
+#define CAMSS_RESET_RETRIES	5000
+#define M10MO_FPS	30
+#define VFE_WM_ENABLE	3
+#define VFE_IRQ_ACK	1
+#define CSID_REG_STRIDE	4
+
+#define MMCC_RDI_RESET_MASK				0x3
+#define CSIPHY_POWER_ALL_LANES				((0xf << 2) | 0x3)
+#define CSIPHY_LANE_STRIDE				0x40
+#define CSIPHY_IRQ_STRIDE				4
+#define CSIPHY_DATA_IRQ_MASK				0x6f
+#define CSIPHY_LANE_CFG2_DEFAULT			0x10
+#define CSID_CORE_CTRL0_DEFAULT				((4 - 1) | (0xe4 << 2) | (0xf << 10))
+#define CSID_CID_LUT_DEFAULT				(0x30 | (0x31 << 8) | (0x23 << 16))
+#define CSID_CID_LUT_EXT_DEFAULT			0x32
+#define CSID_CID_CFG_DEFAULT				((CSI_DECODE_8BIT << 4) | 0x3)
+#define CSID_IRQ_ENABLE_MASK				(0x7f010800 | (0xf << 20))
+#define ISPIF_RESET_DONE				BIT(27)
+#define VFE_RESET_DONE					BIT(23)
+#define CAMSS_PHY_RESET_MIN_US				5000
+#define CAMSS_PHY_RESET_MAX_US				8000
+#define CAMSS_CSID_RESET_POLL_MIN_US			100
+#define CAMSS_CSID_RESET_POLL_MAX_US			200
+#define CAMSS_RESET_POLL_MIN_US				200
+#define CAMSS_RESET_POLL_MAX_US				400
+#define CAMSS_POLL_MIN_US				3000
+#define CAMSS_POLL_MAX_US				5000
+#define CAMSS_PHY_SETTLE_MS				20
+
+#define MMCC_SW_RESET_CORE2				0x214
+#define CSI_ISPIF_OFFSET				0x800
+#define CSI_CSIPHY_OFFSET				0xc00
+#define VFE_IRQ_COMPOSITE_MASK				0x34
+#define VFE_BUS_CFG					0x3c
+#define VFE_BUS_IO_FORMAT				0x40
+#define VFE_BUS_OUTPUT_CFG				0x44
+#define VFE_BUS_OUTPUT_CFG_1				0x48
+#define VFE_WM2_IMAGE_SIZE				0x8c
+#define VFE_WM2_BUFFER_CFG				0x90
+#define VFE_WM3_IMAGE_SIZE				0xa4
+#define VFE_WM3_BUFFER_CFG				0xa8
+#define VFE_WM4_CFG					0xac
+#define VFE_WM4_PING					0xb0
+#define VFE_WM4_PONG					0xb4
+#define VFE_WM4_UB					0xb8
+#define VFE_WM4_IMAGE_SIZE				0xbc
+#define VFE_WM4_BUFFER_CFG				0xc0
+#define CSIPHY_LNCK_CFG2_VALUE				0x10
+#define CSIPHY_IRQ_MASK0_VALUE				0x24
+#define CSIPHY_IRQ_CLEAR0_VALUE				0x24
+#define CSID_RST_CMD_VALUE				0x7fff
+#define ISPIF_RDI1_CID_MASK_VALUE			0xff
+#define ISPIF_RDI2_CID_MASK_VALUE			0xff
+#define ISPIF_RST_CMD_VALUE				0x000c30c1
+#define ISPIF_INTF_CMD_VALUE				0xfdfffdff
+#define ISPIF_INTF_CMD_1_VALUE				0x0000f700
+#define VFE_RESET_DONE_MASK				0x800000
+#define VFE_IRQ_ALL					0xffffffff
+#define VFE_CGC_OVERRIDE_VALUE				0xfffff
+#define VFE_IRQ_MASK_0_VALUE				0x00800700
+#define VFE_IRQ_MASK_1_VALUE				0x1c800000
+#define VFE_IRQ_COMPOSITE_MASK_VALUE			0x000c0000
+#define VFE_BUS_CFG_DEFAULT				0x02aaa771
+#define VFE_BUS_IO_FORMAT_VALUE				0xc1a10000
+#define VFE_BUS_OUTPUT_CFG_DEFAULT			0x000000e1
+#define VFE_BUS_OUTPUT_CFG_1_VALUE			0x00000000
+#define VFE_RDI0_CFG_DEFAULT				0x30000014
+#define VFE_RDI1_CFG_DEFAULT				0x60000044
+#define VFE_WM2_UB_VALUE				0x0168013f
+#define VFE_WM2_IMAGE_SIZE_VALUE			0x00590437
+#define VFE_WM2_BUFFER_CFG_DEFAULT			0x00b44373
+#define VFE_WM3_UB_VALUE				0x02a80077
+#define VFE_WM3_IMAGE_SIZE_VALUE			0x0059021b
+#define VFE_WM3_BUFFER_CFG_DEFAULT			0x00b421b3
+#define VFE_WM4_UB_VALUE				0x0320009f
+#define VFE_WM4_IMAGE_SIZE_VALUE			0x00af0004
+#define VFE_WM4_BUFFER_CFG_DEFAULT			0x01600043
+#define VFE_CAMIF_COMMAND_VALUE				0x1
+#define VFE_AXI_CFG_DEFAULT				0x80000000
+#define VFE_PIXEL_IF_CFG_DEFAULT			0x00070007
+#define VFE_BUS_CMD_VALUE				0x10
+#define VFE_REG_UPDATE_CMD_VALUE			0x0e
+#define VFE_WM4_SLOT_SIZE				0x80000
+#define VFE_WM4_SCRATCH_SIZE				0x100000
+#define CAMSS_CSI_RATE					177780000
+#define CAMSS_VFE_RATE					128000000
+
+#define CSIPHY_LNn_CFG2					0x004
+#define CSIPHY_LNn_CFG3					0x008
+#define CSIPHY_LNCK_CFG2				0x104
+#define CSIPHY_LNCK_CFG3				0x108
+#define CSIPHY_GLBL_RESET				0x140
+#define CSIPHY_GLBL_PWR_CFG				0x144
+#define CSIPHY_IRQ_MASK0				0x1a0
+#define CSIPHY_IRQ_MASK					0x1a4
+#define CSIPHY_IRQ_CLEAR0				0x1c0
+#define CSIPHY_IRQ_CLEAR				0x1c4
+#define CSIPHY_GLBL_T_INIT				0x1e0
+#define CSIPHY_T_WAKEUP					0x1e8
+#define CSIPHY_SETTLE_CNT				0x14
+
+#define CSID_HW_VERSION					0x000
+#define CSID_CORE_CTRL0					0x004
+#define CSID_RST_CMD					0x008
+#define CSID_CID_LUT_VC0				0x00c
+#define CSID_CID_n_CFG					0x01c
+#define CSID_IRQ_CLEAR					0x05c
+#define CSID_IRQ_MASK					0x060
+#define CSID_IRQ_STATUS					0x064
+#define CSID_RST_DONE_BIT				BIT(11)
+#define CSI_DECODE_8BIT					1
+
+#define ISPIF_RST_CMD					0x000
+#define ISPIF_INTF_CMD					0x004
+#define ISPIF_INTF_CMD_1				0x030
+#define ISPIF_INPUT_SEL					0x00c
+#define ISPIF_RDI0_CID_MASK				0x014
+#define ISPIF_RDI1_CID_MASK				0x03c
+#define ISPIF_RDI2_CID_MASK				0x044
+#define ISPIF_IRQ_MASK					0x100
+#define ISPIF_IRQ_STATUS				0x108
+#define ISPIF_IRQ_CLEAR					0x104
+#define ISPIF_IRQ_MASK_1				0x10c
+#define ISPIF_IRQ_CLEAR_1				0x110
+#define ISPIF_IRQ_MASK_2				0x118
+#define ISPIF_IRQ_CLEAR_2				0x11c
+#define ISPIF_RST_CMD_MASK				0xfe0f1fff
+#define ISPIF_IRQ_STATUS_MASK				0x0a493249
+#define ISPIF_IRQ_STATUS_1_MASK				0x02493249
+#define ISPIF_IRQ_STATUS_2_MASK				0x00001249
+
+#define VFE_GLOBAL_RESET				0x004
+#define VFE_CGC_OVERRIDE				0x00c
+#define VFE_IRQ_CMD					0x018
+#define VFE_IRQ_MASK_0					0x01c
+#define VFE_IRQ_MASK_1					0x020
+#define VFE_IRQ_CLEAR_0					0x024
+#define VFE_IRQ_CLEAR_1					0x028
+#define VFE_IRQ_STATUS_0				0x02c
+#define VFE_IRQ_STATUS_1				0x030
+#define VFE_BUS_CMD					0x038
+#define VFE_BUS_PING_PONG_STATUS			0x180
+#define VFE_CAMIF_COMMAND				0x1e0
+#define VFE_REG_UPDATE_CMD				0x260
+#define VFE_AXI_CFG					0x600
+#define VFE_PIXEL_IF_CFG				0x6fc
+#define VFE_RDI0_CFG					0x734
+#define VFE_RDI1_CFG					0x7a4
+#define VFE_WM2_CFG					0x07c
+#define VFE_WM2_PING					0x080
+#define VFE_WM2_PONG					0x084
+#define VFE_WM2_UB					0x088
+#define VFE_WM3_CFG					0x094
+#define VFE_WM3_PING					0x098
+#define VFE_WM3_PONG					0x09c
+#define VFE_WM3_UB					0x0a0
+
+#define M10MO_WIDTH					1440
+#define M10MO_HEIGHT					1080
+#define M10MO_Y_SIZE					(M10MO_WIDTH * M10MO_HEIGHT)
+#define M10MO_UV_OFFSET					M10MO_Y_SIZE
+#define M10MO_FRAME_SIZE				(M10MO_Y_SIZE * 3 / 2)
+
+/* A set WM2 ping/pong bit identifies the active pong slot. */
+#define VFE_FRM_DONE					BIT(8)
+#define VFE_WM2_ON_PONG					BIT(2)
+
+struct camss_buffer {
+	struct vb2_v4l2_buffer vb;
+	struct list_head list;
+};
+
+static struct camss_buffer *to_camss_buffer(struct vb2_v4l2_buffer *vbuf)
+{
+	return container_of(vbuf, struct camss_buffer, vb);
+}
+
+struct camss {
+	struct device *dev;
+	void __iomem *csiphy;
+	void __iomem *csid;
+	void __iomem *ispif;
+	void __iomem *vfe;
+	void __iomem *mmcc;
+	struct clk_bulk_data *clks;
+	int nclks;
+
+	struct v4l2_device v4l2;
+	struct video_device vdev;
+	struct vb2_queue vbq;
+	struct v4l2_async_notifier notifier;
+	struct v4l2_subdev *sensor;
+	struct media_device mdev;
+	struct media_pad vpad;
+
+	struct mutex lock;
+	spinlock_t buf_lock;
+	struct reset_control *rsts;
+	struct list_head buf_list;
+	struct vb2_v4l2_buffer *slot[2];
+	struct task_struct *framelock;
+	bool streaming;
+	bool clks_on;
+	bool skip_first;
+	unsigned int sequence;
+
+	void *wm4_scratch;
+	dma_addr_t wm4_scratch_dma;
+	void *sink;
+	dma_addr_t sink_dma;
+};
+
+#define SLOT_PING					0
+#define SLOT_PONG					1
+
+static int camss_framelock(void *arg);
+
+static void camss_release_rdi_resets(struct camss *cam)
+{
+	writel(readl(cam->mmcc + MMCC_SW_RESET_CORE2) & ~MMCC_RDI_RESET_MASK,
+	       cam->mmcc + MMCC_SW_RESET_CORE2);
+}
+
+/* Set clock rates while the branches are disabled to avoid hanging MMSS. */
+static int camss_clks_on(struct camss *cam)
+{
+	int ret;
+
+	if (cam->clks_on)
+		return 0;
+	ret = clk_bulk_prepare_enable(cam->nclks, cam->clks);
+	if (!ret)
+		cam->clks_on = true;
+	return ret;
+}
+
+static void camss_clks_off(struct camss *cam)
+{
+	if (!cam->clks_on)
+		return;
+	clk_bulk_disable_unprepare(cam->nclks, cam->clks);
+	cam->clks_on = false;
+}
+
+static void camss_csiphy_config(struct camss *cam)
+{
+	void __iomem *b = cam->csiphy;
+	int i;
+
+	writel(1, b + CSIPHY_GLBL_RESET);
+	usleep_range(CAMSS_PHY_RESET_MIN_US, CAMSS_PHY_RESET_MAX_US);
+	writel(0, b + CSIPHY_GLBL_RESET);
+	writel(1, b + CSIPHY_GLBL_T_INIT);
+	writel(1, b + CSIPHY_T_WAKEUP);
+
+	writel(CSIPHY_POWER_ALL_LANES, b + CSIPHY_GLBL_PWR_CFG);
+	writel(CSIPHY_LNCK_CFG2_VALUE, b + CSIPHY_LNCK_CFG2);
+	writel(CSIPHY_SETTLE_CNT, b + CSIPHY_LNCK_CFG3);
+	writel(CSIPHY_IRQ_MASK0_VALUE, b + CSIPHY_IRQ_MASK0);
+	writel(CSIPHY_IRQ_CLEAR0_VALUE, b + CSIPHY_IRQ_CLEAR0);
+	for (i = 0; i < 4; i++) {
+		writel(CSIPHY_LANE_CFG2_DEFAULT, b + CSIPHY_LNn_CFG2 + CSIPHY_LANE_STRIDE * i);
+		writel(CSIPHY_SETTLE_CNT, b + CSIPHY_LNn_CFG3 + CSIPHY_LANE_STRIDE * i);
+		writel(CSIPHY_DATA_IRQ_MASK, b + CSIPHY_IRQ_MASK + CSIPHY_IRQ_STRIDE * i);
+		writel(CSIPHY_DATA_IRQ_MASK, b + CSIPHY_IRQ_CLEAR + CSIPHY_IRQ_STRIDE * i);
+	}
+	msleep(CAMSS_PHY_SETTLE_MS);
+}
+
+static void camss_csid_config(struct camss *cam)
+{
+	void __iomem *b = cam->csid;
+	u32 val;
+	int i;
+
+	writel(CSID_RST_CMD_VALUE, b + CSID_RST_CMD);
+	for (i = 0; i < CSID_RESET_RETRIES; i++) {
+		if (readl(b + CSID_IRQ_STATUS) & CSID_RST_DONE_BIT)
+			break;
+		usleep_range(CAMSS_CSID_RESET_POLL_MIN_US, CAMSS_CSID_RESET_POLL_MAX_US);
+	}
+	writel(CSID_RST_DONE_BIT, b + CSID_IRQ_CLEAR);
+
+	val = CSID_CORE_CTRL0_DEFAULT;
+	writel(val, b + CSID_CORE_CTRL0);
+
+	writel(CSID_CID_LUT_DEFAULT, b + CSID_CID_LUT_VC0);
+	writel(CSID_CID_LUT_EXT_DEFAULT, b + CSID_CID_LUT_VC0 + CSID_REG_STRIDE);
+	writel(CSID_CID_CFG_DEFAULT, b + CSID_CID_n_CFG);
+	writel(CSID_CID_CFG_DEFAULT, b + CSID_CID_n_CFG + CSID_REG_STRIDE);
+	writel(CSID_CID_CFG_DEFAULT, b + CSID_CID_n_CFG + 2 * CSID_REG_STRIDE);
+	writel(CSID_CID_CFG_DEFAULT, b + CSID_CID_n_CFG + 4 * CSID_REG_STRIDE);
+
+	writel(CSID_IRQ_ENABLE_MASK, b + CSID_IRQ_MASK);
+	writel(CSID_IRQ_ENABLE_MASK, b + CSID_IRQ_CLEAR);
+}
+
+static void camss_ispif_config(struct camss *cam)
+{
+	void __iomem *b = cam->ispif;
+	int i;
+
+	writel(ISPIF_RST_CMD_MASK, b + ISPIF_RST_CMD);
+	for (i = 0; i < CAMSS_RESET_RETRIES; i++) {
+		if (readl(b + ISPIF_IRQ_STATUS) & ISPIF_RESET_DONE)
+			break;
+		usleep_range(CAMSS_RESET_POLL_MIN_US, CAMSS_RESET_POLL_MAX_US);
+	}
+	writel(ISPIF_RESET_DONE, b + ISPIF_IRQ_CLEAR);
+
+	writel(0, b + ISPIF_INPUT_SEL);
+	writel(1, b + ISPIF_RDI0_CID_MASK);
+	writel(ISPIF_RDI1_CID_MASK_VALUE, b + ISPIF_RDI1_CID_MASK);
+	writel(ISPIF_RDI2_CID_MASK_VALUE, b + ISPIF_RDI2_CID_MASK);
+
+	writel(ISPIF_RESET_DONE, b + ISPIF_IRQ_CLEAR);
+	writel(ISPIF_RST_CMD_VALUE, b + ISPIF_RST_CMD);
+	for (i = 0; i < CAMSS_RESET_RETRIES; i++) {
+		if (readl(b + ISPIF_IRQ_STATUS) & ISPIF_RESET_DONE)
+			break;
+		usleep_range(CAMSS_RESET_POLL_MIN_US, CAMSS_RESET_POLL_MAX_US);
+	}
+
+	writel(ISPIF_IRQ_STATUS_MASK, b + ISPIF_IRQ_MASK);
+	writel(ISPIF_IRQ_STATUS_MASK, b + ISPIF_IRQ_CLEAR);
+	writel(ISPIF_IRQ_STATUS_1_MASK, b + ISPIF_IRQ_MASK_1);
+	writel(ISPIF_IRQ_STATUS_1_MASK, b + ISPIF_IRQ_CLEAR_1);
+	writel(ISPIF_IRQ_STATUS_2_MASK, b + ISPIF_IRQ_MASK_2);
+	writel(ISPIF_IRQ_STATUS_2_MASK, b + ISPIF_IRQ_CLEAR_2);
+
+	writel(ISPIF_INTF_CMD_VALUE, b + ISPIF_INTF_CMD);
+	writel(ISPIF_INTF_CMD_1_VALUE, b + ISPIF_INTF_CMD_1);
+}
+
+static void camss_vfe_program_buffers(struct camss *cam, int slot,
+				      dma_addr_t dma)
+{
+	void __iomem *b = cam->vfe;
+
+	if (slot == SLOT_PING) {
+		writel(dma, b + VFE_WM2_PING);
+		writel(dma + M10MO_UV_OFFSET, b + VFE_WM3_PING);
+	} else {
+		writel(dma, b + VFE_WM2_PONG);
+		writel(dma + M10MO_UV_OFFSET, b + VFE_WM3_PONG);
+	}
+}
+
+static int camss_vfe_config(struct camss *cam)
+{
+	void __iomem *b = cam->vfe;
+	int i;
+
+	writel(0, b + VFE_IRQ_MASK_0);
+	writel(0, b + VFE_IRQ_MASK_1);
+	writel(1, b + VFE_GLOBAL_RESET);
+	for (i = 0; i < CAMSS_RESET_RETRIES; i++) {
+		if (readl(b + VFE_IRQ_STATUS_1) & VFE_RESET_DONE)
+			break;
+		usleep_range(CAMSS_RESET_POLL_MIN_US, CAMSS_RESET_POLL_MAX_US);
+	}
+	writel(VFE_RESET_DONE_MASK, b + VFE_IRQ_CLEAR_1);
+
+	writel(VFE_IRQ_ALL, b + VFE_IRQ_CLEAR_0);
+	writel(VFE_IRQ_ALL, b + VFE_IRQ_CLEAR_1);
+	writel(VFE_IRQ_ACK, b + VFE_IRQ_CMD);
+	writel(VFE_CGC_OVERRIDE_VALUE, b + VFE_CGC_OVERRIDE);
+	writel(VFE_IRQ_MASK_0_VALUE, b + VFE_IRQ_MASK_0);
+	writel(VFE_IRQ_MASK_1_VALUE, b + VFE_IRQ_MASK_1);
+
+	writel(VFE_IRQ_COMPOSITE_MASK_VALUE, b + VFE_IRQ_COMPOSITE_MASK);
+	writel(VFE_BUS_CFG_DEFAULT, b + VFE_BUS_CFG);
+	writel(VFE_BUS_IO_FORMAT_VALUE, b + VFE_BUS_IO_FORMAT);
+	writel(VFE_BUS_OUTPUT_CFG_DEFAULT, b + VFE_BUS_OUTPUT_CFG);
+	writel(VFE_BUS_OUTPUT_CFG_1_VALUE, b + VFE_BUS_OUTPUT_CFG_1);
+
+	writel(VFE_RDI0_CFG_DEFAULT, b + VFE_RDI0_CFG);
+	writel(VFE_RDI1_CFG_DEFAULT, b + VFE_RDI1_CFG);
+
+	if (!cam->slot[SLOT_PING])
+		return -EINVAL;
+	camss_vfe_program_buffers(cam, SLOT_PING,
+		vb2_dma_contig_plane_dma_addr(&cam->slot[SLOT_PING]->vb2_buf, 0));
+
+	camss_vfe_program_buffers(cam, SLOT_PONG,
+		cam->slot[SLOT_PONG] ?
+		vb2_dma_contig_plane_dma_addr(&cam->slot[SLOT_PONG]->vb2_buf, 0) :
+		cam->sink_dma);
+
+	writel(VFE_WM_ENABLE, b + VFE_WM2_CFG);
+	writel(VFE_WM2_UB_VALUE, b + VFE_WM2_UB);
+	writel(VFE_WM2_IMAGE_SIZE_VALUE, b + VFE_WM2_IMAGE_SIZE);
+	writel(VFE_WM2_BUFFER_CFG_DEFAULT, b + VFE_WM2_BUFFER_CFG);
+	writel(VFE_WM_ENABLE, b + VFE_WM3_CFG);
+	writel(VFE_WM3_UB_VALUE, b + VFE_WM3_UB);
+	writel(VFE_WM3_IMAGE_SIZE_VALUE, b + VFE_WM3_IMAGE_SIZE);
+	writel(VFE_WM3_BUFFER_CFG_DEFAULT, b + VFE_WM3_BUFFER_CFG);
+
+	writel(VFE_WM_ENABLE, b + VFE_WM4_CFG);
+	writel(cam->wm4_scratch_dma, b + VFE_WM4_PING);
+	writel(cam->wm4_scratch_dma + VFE_WM4_SLOT_SIZE, b + VFE_WM4_PONG);
+	writel(VFE_WM4_UB_VALUE, b + VFE_WM4_UB);
+	writel(VFE_WM4_IMAGE_SIZE_VALUE, b + VFE_WM4_IMAGE_SIZE);
+	writel(VFE_WM4_BUFFER_CFG_DEFAULT, b + VFE_WM4_BUFFER_CFG);
+
+	writel(VFE_CAMIF_COMMAND_VALUE, b + VFE_CAMIF_COMMAND);
+	writel(VFE_AXI_CFG_DEFAULT, b + VFE_AXI_CFG);
+	writel(VFE_PIXEL_IF_CFG_DEFAULT, b + VFE_PIXEL_IF_CFG);
+	writel(VFE_BUS_CMD_VALUE, b + VFE_BUS_CMD);
+	writel(VFE_REG_UPDATE_CMD_VALUE, b + VFE_REG_UPDATE_CMD);
+
+	return i < CAMSS_RESET_RETRIES ? 0 : -ETIMEDOUT;
+}
+
+static int camss_queue_setup(struct vb2_queue *q,
+			     unsigned int *num_buffers,
+			     unsigned int *num_planes,
+			     unsigned int sizes[],
+			     struct device *alloc_devs[])
+{
+	if (*num_planes)
+		return sizes[0] < M10MO_FRAME_SIZE ? -EINVAL : 0;
+	*num_planes = 1;
+	sizes[0] = M10MO_FRAME_SIZE;
+	return 0;
+}
+
+static int camss_buf_prepare(struct vb2_buffer *vb)
+{
+	if (vb2_plane_size(vb, 0) < M10MO_FRAME_SIZE)
+		return -EINVAL;
+	vb2_set_plane_payload(vb, 0, M10MO_FRAME_SIZE);
+	return 0;
+}
+
+static void camss_buf_queue(struct vb2_buffer *vb)
+{
+	struct camss *cam = vb2_get_drv_priv(vb->vb2_queue);
+	struct camss_buffer *buf = to_camss_buffer(to_vb2_v4l2_buffer(vb));
+	unsigned long flags;
+
+	spin_lock_irqsave(&cam->buf_lock, flags);
+	list_add_tail(&buf->list, &cam->buf_list);
+	spin_unlock_irqrestore(&cam->buf_lock, flags);
+}
+
+static void camss_return_buffers(struct camss *cam, unsigned int state)
+{
+	struct camss_buffer *buf, *tmp;
+	int i;
+
+	list_for_each_entry_safe(buf, tmp, &cam->buf_list, list) {
+		list_del(&buf->list);
+		vb2_buffer_done(&buf->vb.vb2_buf, state);
+	}
+	for (i = 0; i < 2; i++) {
+		if (cam->slot[i]) {
+			vb2_buffer_done(&cam->slot[i]->vb2_buf, state);
+			cam->slot[i] = NULL;
+		}
+	}
+}
+
+static int camss_start_streaming(struct vb2_queue *q, unsigned int count)
+{
+	struct camss *cam = vb2_get_drv_priv(q);
+	struct camss_buffer *buf;
+	unsigned long flags;
+	int ret = 0, i;
+
+	spin_lock_irqsave(&cam->buf_lock, flags);
+	for (i = 0; i < 2; i++) {
+		buf = list_first_entry_or_null(&cam->buf_list,
+					       struct camss_buffer, list);
+		if (!buf)
+			break;
+		list_del(&buf->list);
+		cam->slot[i] = &buf->vb;
+	}
+	spin_unlock_irqrestore(&cam->buf_lock, flags);
+	if (!cam->slot[SLOT_PING]) {
+		ret = -EINVAL;
+		goto err_return;
+	}
+
+	ret = camss_clks_on(cam);
+	if (ret)
+		goto err_return;
+
+	camss_csiphy_config(cam);
+	camss_csid_config(cam);
+	camss_ispif_config(cam);
+	ret = camss_vfe_config(cam);
+	if (ret)
+		goto err_clks_off;
+
+	ret = v4l2_subdev_call(cam->sensor, video, s_stream, 1);
+	if (ret)
+		goto err_clks_off;
+
+	writel(VFE_BUS_CMD_VALUE, cam->vfe + VFE_BUS_CMD);
+	writel(VFE_REG_UPDATE_CMD_VALUE, cam->vfe + VFE_REG_UPDATE_CMD);
+
+	cam->streaming = true;
+	cam->skip_first = true;
+	cam->framelock = kthread_run(camss_framelock, cam, "msm8960-camss");
+	if (IS_ERR(cam->framelock)) {
+		ret = PTR_ERR(cam->framelock);
+		cam->streaming = false;
+		goto err_streamoff;
+	}
+	return 0;
+
+err_streamoff:
+	v4l2_subdev_call(cam->sensor, video, s_stream, 0);
+err_clks_off:
+	camss_clks_off(cam);
+err_return:
+	camss_return_buffers(cam, VB2_BUF_STATE_QUEUED);
+	return ret;
+}
+
+static void camss_stop_streaming(struct vb2_queue *q)
+{
+	struct camss *cam = vb2_get_drv_priv(q);
+
+	cam->streaming = false;
+	if (cam->framelock) {
+		kthread_stop(cam->framelock);
+		cam->framelock = NULL;
+	}
+	v4l2_subdev_call(cam->sensor, video, s_stream, 0);
+	camss_clks_off(cam);
+	camss_return_buffers(cam, VB2_BUF_STATE_ERROR);
+}
+
+static const struct vb2_ops camss_vb2_ops = {
+	.queue_setup = camss_queue_setup,
+	.buf_prepare = camss_buf_prepare,
+	.buf_queue = camss_buf_queue,
+	.start_streaming = camss_start_streaming,
+	.stop_streaming = camss_stop_streaming,
+};
+
+/* A set WM2 ping/pong bit identifies the active pong slot. */
+static int camss_framelock(void *arg)
+{
+	struct camss *cam = arg;
+
+	while (!kthread_should_stop()) {
+		u32 s0 = readl(cam->vfe + VFE_IRQ_STATUS_0);
+
+		if (cam->streaming && (s0 & VFE_FRM_DONE)) {
+			struct vb2_v4l2_buffer *done;
+			struct camss_buffer *buf;
+			dma_addr_t dma;
+			unsigned long flags;
+			u32 pp;
+			int completed;
+
+			/* The first boundary primes the receiver without completing a frame. */
+			if (cam->skip_first) {
+				cam->skip_first = false;
+				writel(s0 & VFE_IRQ_MASK_0_VALUE, cam->vfe + VFE_IRQ_CLEAR_0);
+				writel(readl(cam->vfe + VFE_IRQ_STATUS_1),
+				       cam->vfe + VFE_IRQ_CLEAR_1);
+				writel(VFE_IRQ_ACK, cam->vfe + VFE_IRQ_CMD);
+				continue;
+			}
+
+			pp = readl(cam->vfe + VFE_BUS_PING_PONG_STATUS);
+			completed = (pp & VFE_WM2_ON_PONG) ?
+				SLOT_PING : SLOT_PONG;
+
+			/* stop_streaming() holds the queue mutex across kthread_stop(). */
+			spin_lock_irqsave(&cam->buf_lock, flags);
+			done = cam->slot[completed];
+			buf = list_first_entry_or_null(&cam->buf_list,
+						       struct camss_buffer,
+						       list);
+			if (buf)
+				list_del(&buf->list);
+			cam->slot[completed] = buf ? &buf->vb : NULL;
+			/* Ping/pong addresses are live; REG_UPDATE races the SOF address latch. */
+			dma = buf ?
+				vb2_dma_contig_plane_dma_addr(&buf->vb.vb2_buf, 0) :
+				cam->sink_dma;
+			camss_vfe_program_buffers(cam, completed, dma);
+			spin_unlock_irqrestore(&cam->buf_lock, flags);
+
+			writel(s0 & VFE_IRQ_MASK_0_VALUE, cam->vfe + VFE_IRQ_CLEAR_0);
+			writel(readl(cam->vfe + VFE_IRQ_STATUS_1),
+			       cam->vfe + VFE_IRQ_CLEAR_1);
+			writel(VFE_IRQ_ACK, cam->vfe + VFE_IRQ_CMD);
+
+			if (done) {
+
+				done->vb2_buf.timestamp = ktime_get_ns();
+				done->sequence = cam->sequence++;
+				vb2_buffer_done(&done->vb2_buf,
+						VB2_BUF_STATE_DONE);
+			}
+			continue;
+		}
+		usleep_range(CAMSS_POLL_MIN_US, CAMSS_POLL_MAX_US);
+	}
+	return 0;
+}
+
+static int camss_vidioc_querycap(struct file *file, void *priv,
+				 struct v4l2_capability *cap)
+{
+	struct camss *cam = video_drvdata(file);
+
+	strscpy(cap->driver, "msm8960-camss", sizeof(cap->driver));
+	strscpy(cap->card, "msm8960-camss", sizeof(cap->card));
+	snprintf(cap->bus_info, sizeof(cap->bus_info), "platform:%s",
+		 dev_name(cam->dev));
+	cap->capabilities = cap->device_caps | V4L2_CAP_DEVICE_CAPS;
+	return 0;
+}
+
+static const struct v4l2_pix_format m10mo_pix_fmt = {
+	.width = M10MO_WIDTH,
+	.height = M10MO_HEIGHT,
+	.pixelformat = V4L2_PIX_FMT_NV21,
+	.field = V4L2_FIELD_NONE,
+	.bytesperline = M10MO_WIDTH,
+	.sizeimage = M10MO_FRAME_SIZE,
+	.colorspace = V4L2_COLORSPACE_SRGB,
+};
+
+static int camss_vidioc_enum_fmt(struct file *file, void *priv,
+				 struct v4l2_fmtdesc *f)
+{
+	if (f->index)
+		return -EINVAL;
+	f->pixelformat = V4L2_PIX_FMT_NV21;
+	return 0;
+}
+
+static int camss_vidioc_g_fmt(struct file *file, void *priv,
+			      struct v4l2_format *f)
+{
+	f->fmt.pix = m10mo_pix_fmt;
+	return 0;
+}
+
+static int camss_vidioc_try_fmt(struct file *file, void *priv,
+				struct v4l2_format *f)
+{
+
+	f->fmt.pix = m10mo_pix_fmt;
+	return 0;
+}
+
+static int camss_vidioc_s_fmt(struct file *file, void *priv,
+			      struct v4l2_format *f)
+{
+	return camss_vidioc_try_fmt(file, priv, f);
+}
+
+static int camss_vidioc_enum_framesizes(struct file *file, void *priv,
+					struct v4l2_frmsizeenum *fsize)
+{
+	if (fsize->index)
+		return -EINVAL;
+	if (fsize->pixel_format != V4L2_PIX_FMT_NV21)
+		return -EINVAL;
+	fsize->type = V4L2_FRMSIZE_TYPE_DISCRETE;
+	fsize->discrete.width = M10MO_WIDTH;
+	fsize->discrete.height = M10MO_HEIGHT;
+	return 0;
+}
+
+static int camss_vidioc_enum_frameintervals(struct file *file, void *priv,
+					    struct v4l2_frmivalenum *fival)
+{
+	if (fival->index)
+		return -EINVAL;
+	if (fival->pixel_format != V4L2_PIX_FMT_NV21 ||
+	    fival->width != M10MO_WIDTH || fival->height != M10MO_HEIGHT)
+		return -EINVAL;
+	fival->type = V4L2_FRMIVAL_TYPE_DISCRETE;
+	fival->discrete.numerator = 1;
+	fival->discrete.denominator = M10MO_FPS;
+	return 0;
+}
+
+static int camss_vidioc_g_parm(struct file *file, void *priv,
+			       struct v4l2_streamparm *parm)
+{
+	if (parm->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
+		return -EINVAL;
+
+	memset(&parm->parm, 0, sizeof(parm->parm));
+	parm->parm.capture.capability = V4L2_CAP_TIMEPERFRAME;
+	parm->parm.capture.timeperframe.numerator = 1;
+	parm->parm.capture.timeperframe.denominator = M10MO_FPS;
+	return 0;
+}
+
+static int camss_vidioc_s_parm(struct file *file, void *priv,
+			       struct v4l2_streamparm *parm)
+{
+
+	return camss_vidioc_g_parm(file, priv, parm);
+}
+
+static const struct v4l2_ioctl_ops camss_ioctl_ops = {
+	.vidioc_querycap = camss_vidioc_querycap,
+	.vidioc_enum_fmt_vid_cap = camss_vidioc_enum_fmt,
+	.vidioc_g_fmt_vid_cap = camss_vidioc_g_fmt,
+	.vidioc_try_fmt_vid_cap = camss_vidioc_try_fmt,
+	.vidioc_s_fmt_vid_cap = camss_vidioc_s_fmt,
+	.vidioc_enum_framesizes = camss_vidioc_enum_framesizes,
+	.vidioc_enum_frameintervals = camss_vidioc_enum_frameintervals,
+	.vidioc_g_parm = camss_vidioc_g_parm,
+	.vidioc_s_parm = camss_vidioc_s_parm,
+	.vidioc_reqbufs = vb2_ioctl_reqbufs,
+	.vidioc_create_bufs = vb2_ioctl_create_bufs,
+	.vidioc_prepare_buf = vb2_ioctl_prepare_buf,
+	.vidioc_querybuf = vb2_ioctl_querybuf,
+	.vidioc_expbuf = vb2_ioctl_expbuf,
+	.vidioc_qbuf = vb2_ioctl_qbuf,
+	.vidioc_dqbuf = vb2_ioctl_dqbuf,
+	.vidioc_streamon = vb2_ioctl_streamon,
+	.vidioc_streamoff = vb2_ioctl_streamoff,
+};
+
+static const struct v4l2_file_operations camss_fops = {
+	.owner = THIS_MODULE,
+	.open = v4l2_fh_open,
+	.release = vb2_fop_release,
+	.unlocked_ioctl = video_ioctl2,
+	.mmap = vb2_fop_mmap,
+	.poll = vb2_fop_poll,
+};
+
+static int camss_bound(struct v4l2_async_notifier *nf,
+		       struct v4l2_subdev *sd,
+		       struct v4l2_async_connection *asc)
+{
+	struct camss *cam = container_of(nf, struct camss, notifier);
+
+	cam->sensor = sd;
+	media_create_pad_link(&sd->entity, 0, &cam->vdev.entity, 0,
+			      MEDIA_LNK_FL_ENABLED | MEDIA_LNK_FL_IMMUTABLE);
+
+	v4l2_device_register_subdev_nodes(&cam->v4l2);
+	return 0;
+}
+
+static void camss_unbind(struct v4l2_async_notifier *nf,
+			 struct v4l2_subdev *sd,
+			 struct v4l2_async_connection *asc)
+{
+	struct camss *cam = container_of(nf, struct camss, notifier);
+
+	cam->sensor = NULL;
+}
+
+static const struct v4l2_async_notifier_operations camss_notifier_ops = {
+	.bound = camss_bound,
+	.unbind = camss_unbind,
+};
+
+static int camss_parse_sensor(struct camss *cam)
+{
+	struct v4l2_async_connection *asc;
+	struct device_node *ep;
+
+	ep = of_graph_get_endpoint_by_regs(cam->dev->of_node, 0, 0);
+	if (!ep)
+		return -ENODEV;
+
+	v4l2_async_nf_init(&cam->notifier, &cam->v4l2);
+	cam->notifier.ops = &camss_notifier_ops;
+	asc = v4l2_async_nf_add_fwnode_remote(&cam->notifier,
+					      of_fwnode_handle(ep),
+					      struct v4l2_async_connection);
+	of_node_put(ep);
+	if (!asc)
+		return -ENOMEM;
+
+	return v4l2_async_nf_register(&cam->notifier);
+}
+
+static int camss_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct device_node *mmcc_np;
+	struct camss *cam;
+	struct resource *res;
+	int ret, i;
+
+	cam = devm_kzalloc(dev, sizeof(*cam), GFP_KERNEL);
+	if (!cam)
+		return -ENOMEM;
+	cam->dev = dev;
+	platform_set_drvdata(pdev, cam);
+	mutex_init(&cam->lock);
+	spin_lock_init(&cam->buf_lock);
+	INIT_LIST_HEAD(&cam->buf_list);
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	cam->vfe = devm_ioremap_resource(dev, res);
+	if (IS_ERR(cam->vfe))
+		return PTR_ERR(cam->vfe);
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+	cam->csid = devm_ioremap_resource(dev, res);
+	if (IS_ERR(cam->csid))
+		return PTR_ERR(cam->csid);
+	cam->ispif = cam->csid + CSI_ISPIF_OFFSET;
+	cam->csiphy = cam->csid + CSI_CSIPHY_OFFSET;
+
+	mmcc_np = of_find_compatible_node(NULL, NULL, "qcom,mmcc-apq8064");
+	if (!mmcc_np)
+		return -ENODEV;
+	cam->mmcc = of_iomap(mmcc_np, 0);
+	of_node_put(mmcc_np);
+	if (IS_ERR(cam->mmcc))
+		return PTR_ERR(cam->mmcc);
+
+	ret = devm_clk_bulk_get_all(dev, &cam->clks);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "clocks\n");
+	cam->nclks = ret;
+	for (i = 0; i < cam->nclks; i++) {
+		const char *id = cam->clks[i].id;
+
+		if (!strcmp(id, "csiphy_timer_src") || !strcmp(id, "csi0_src")) {
+			clk_set_rate(cam->clks[i].clk, CAMSS_CSI_RATE);
+		} else if (!strcmp(id, "vfe")) {
+
+			ret = clk_set_rate(cam->clks[i].clk, CAMSS_VFE_RATE);
+			if (ret) {
+				ret = dev_err_probe(dev, ret, "vfe rate\n");
+				goto err_mmcc;
+			}
+		}
+	}
+	camss_release_rdi_resets(cam);
+
+	cam->rsts = devm_reset_control_array_get_exclusive(dev);
+	if (IS_ERR(cam->rsts)) {
+		ret = PTR_ERR(cam->rsts);
+		dev_err_probe(dev, ret, "resets\n");
+		goto err_mmcc;
+	}
+	reset_control_deassert(cam->rsts);
+
+	cam->wm4_scratch = dmam_alloc_coherent(dev, VFE_WM4_SCRATCH_SIZE,
+					       &cam->wm4_scratch_dma,
+					       GFP_KERNEL);
+	if (!cam->wm4_scratch) {
+		ret = -ENOMEM;
+		goto err_mmcc;
+	}
+
+	cam->sink = dmam_alloc_coherent(dev, M10MO_FRAME_SIZE,
+					&cam->sink_dma, GFP_KERNEL);
+	if (!cam->sink) {
+		ret = -ENOMEM;
+		goto err_mmcc;
+	}
+
+	media_device_init(&cam->mdev);
+	cam->mdev.dev = dev;
+	strscpy(cam->mdev.model, "msm8960-camss", sizeof(cam->mdev.model));
+	snprintf(cam->mdev.bus_info, sizeof(cam->mdev.bus_info),
+		 "platform:%s", dev_name(dev));
+
+	strscpy(cam->mdev.driver_name, "qcom-camss",
+		sizeof(cam->mdev.driver_name));
+	cam->v4l2.mdev = &cam->mdev;
+	ret = v4l2_device_register(dev, &cam->v4l2);
+	if (ret)
+		goto err_mdev;
+	ret = media_device_register(&cam->mdev);
+	if (ret)
+		goto err_v4l2;
+
+	cam->vbq.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+	cam->vbq.io_modes = VB2_MMAP | VB2_DMABUF;
+	cam->vbq.dev = dev;
+	cam->vbq.lock = &cam->lock;
+	cam->vbq.drv_priv = cam;
+	cam->vbq.buf_struct_size = sizeof(struct camss_buffer);
+	cam->vbq.ops = &camss_vb2_ops;
+	cam->vbq.mem_ops = &vb2_dma_contig_memops;
+	cam->vbq.timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
+	/* Park unused slots on scratch memory to protect userspace buffers. */
+	cam->vbq.min_queued_buffers = 1;
+	cam->vbq.gfp_flags = GFP_DMA32;
+	ret = vb2_queue_init(&cam->vbq);
+	if (ret)
+		goto err_media;
+
+	strscpy(cam->vdev.name, "msm8960-camss", sizeof(cam->vdev.name));
+	cam->vdev.v4l2_dev = &cam->v4l2;
+	cam->vdev.queue = &cam->vbq;
+	cam->vdev.fops = &camss_fops;
+	cam->vdev.ioctl_ops = &camss_ioctl_ops;
+	cam->vdev.release = video_device_release_empty;
+	cam->vdev.device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING |
+		V4L2_CAP_IO_MC;
+
+	cam->vdev.entity.function = MEDIA_ENT_F_IO_V4L;
+	cam->vpad.flags = MEDIA_PAD_FL_SINK;
+	ret = media_entity_pads_init(&cam->vdev.entity, 1, &cam->vpad);
+	if (ret)
+		goto err_media;
+
+	video_set_drvdata(&cam->vdev, cam);
+	ret = video_register_device(&cam->vdev, VFL_TYPE_VIDEO, -1);
+	if (ret)
+		goto err_media;
+
+	ret = camss_parse_sensor(cam);
+	if (ret)
+		dev_warn(dev, "no sensor endpoint: %d\n", ret);
+
+	return 0;
+
+err_media:
+	media_device_unregister(&cam->mdev);
+err_v4l2:
+	v4l2_device_unregister(&cam->v4l2);
+err_mdev:
+	media_device_cleanup(&cam->mdev);
+err_mmcc:
+	iounmap(cam->mmcc);
+	return ret;
+}
+
+static void camss_remove(struct platform_device *pdev)
+{
+	struct camss *cam = platform_get_drvdata(pdev);
+
+	v4l2_async_nf_unregister(&cam->notifier);
+	v4l2_async_nf_cleanup(&cam->notifier);
+	video_unregister_device(&cam->vdev);
+	vb2_queue_release(&cam->vbq);
+	v4l2_device_unregister(&cam->v4l2);
+	media_device_unregister(&cam->mdev);
+	media_device_cleanup(&cam->mdev);
+	camss_clks_off(cam);
+	iounmap(cam->mmcc);
+}
+
+static const struct of_device_id camss_of_match[] = {
+	{ .compatible = "qcom,msm8960-camss" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, camss_of_match);
+
+static struct platform_driver camss_driver = {
+	.driver = {
+		.name = "msm8960-camss",
+		.of_match_table = camss_of_match,
+	},
+	.probe = camss_probe,
+	.remove = camss_remove,
+};
+module_platform_driver(camss_driver);
+
+MODULE_DESCRIPTION("Qualcomm MSM8960/APQ8064 camera datapath (CSIPHY/CSID/ISPIF/VFE)");
+MODULE_LICENSE("GPL");
