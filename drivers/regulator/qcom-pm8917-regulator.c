@@ -44,6 +44,52 @@ static const struct regulator_desc pm8917_l33_desc = {
 	.enable_time = 200,
 };
 
+/*
+ * Program the shared PLDO test-bank settings and latch the voltage:
+ * normal range, no fine step, voltage-update latch set, range
+ * extension cleared, high-power mode with pull-down.
+ */
+static int pm8917_pldo_init(struct regmap *regmap, unsigned int test_reg,
+			    unsigned int ctrl_reg, unsigned int vprog)
+{
+	unsigned int val;
+	int ret;
+
+	/* Select test bank 2 without writing its contents. */
+	ret = regmap_write(regmap, test_reg, 0x20);
+	if (ret)
+		return ret;
+	ret = regmap_read(regmap, test_reg, &val);
+	if (ret)
+		return ret;
+	/* Normal range, no fine step, voltage-update latch set. */
+	ret = regmap_write(regmap, test_reg, (val & 0x01) | 0xa8);
+	if (ret)
+		return ret;
+
+	/* Clear range extension in bank 4, preserving its other bits. */
+	ret = regmap_write(regmap, test_reg, 0x40);
+	if (ret)
+		return ret;
+	ret = regmap_read(regmap, test_reg, &val);
+	if (ret)
+		return ret;
+	ret = regmap_write(regmap, test_reg, (val & 0x0e) | 0xc0);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(regmap, ctrl_reg, &val);
+	if (ret)
+		return ret;
+	/*
+	 * Force the CTRL write to latch the test-bank voltage settings.
+	 * L34: 1.5 V + (VPROG * 2) * 25 mV = 2.2 V for VPROG=14.
+	 */
+	val &= ~(PM8917_LDO_LOW_POWER | PM8917_LDO_VPROG_MASK);
+	val |= PM8917_LDO_PULL_DOWN | vprog;
+	return regmap_write(regmap, ctrl_reg, val);
+}
+
 static const struct regulator_desc pm8917_l34_desc = {
 	.name = "8917_l34",
 	.of_match = "regulator-l34",
@@ -56,47 +102,6 @@ static const struct regulator_desc pm8917_l34_desc = {
 	.enable_mask = PM8917_LDO_ENABLE,
 	.enable_time = 200,
 };
-
-static int pm8917_l34_init(struct regmap *regmap)
-{
-	unsigned int val;
-	int ret;
-
-	/* Select test bank 2 without writing its contents. */
-	ret = regmap_write(regmap, PM8917_L34_TEST, 0x20);
-	if (ret)
-		return ret;
-	ret = regmap_read(regmap, PM8917_L34_TEST, &val);
-	if (ret)
-		return ret;
-	/* Normal range, no fine step, voltage-update latch set. */
-	ret = regmap_write(regmap, PM8917_L34_TEST, (val & 0x01) | 0xa8);
-	if (ret)
-		return ret;
-
-	/* Clear range extension in bank 4, preserving its other bits. */
-	ret = regmap_write(regmap, PM8917_L34_TEST, 0x40);
-	if (ret)
-		return ret;
-	ret = regmap_read(regmap, PM8917_L34_TEST, &val);
-	if (ret)
-		return ret;
-	ret = regmap_write(regmap, PM8917_L34_TEST, (val & 0x0e) | 0xc0);
-	if (ret)
-		return ret;
-
-	ret = regmap_read(regmap, PM8917_L34_CTRL, &val);
-	if (ret)
-		return ret;
-	/*
-	 * 1.5 V + (VPROG * 2) * 25 mV = 2.2 V for VPROG=14.
-	 * Use high-power mode for the codec analog load, with pull-down.
-	 * Force the CTRL write to latch the test-bank voltage settings.
-	 */
-	val &= ~(PM8917_LDO_LOW_POWER | PM8917_LDO_VPROG_MASK);
-	val |= PM8917_LDO_PULL_DOWN | 14;
-	return regmap_write(regmap, PM8917_L34_CTRL, val);
-}
 
 static int pm8917_ldo_probe(struct platform_device *pdev)
 {
@@ -112,27 +117,27 @@ static int pm8917_ldo_probe(struct platform_device *pdev)
 	if (!config.regmap)
 		return -ENODEV;
 
-	if (desc == &pm8917_l34_desc) {
-		ret = pm8917_l34_init(config.regmap);
+	if (desc == &pm8917_l34_desc)
+		ret = pm8917_pldo_init(config.regmap, PM8917_L34_TEST,
+				       PM8917_L34_CTRL, 14);
+	else if (desc == &pm8917_l33_desc)
+		ret = regmap_write(config.regmap, PM8917_L33_TEST,
+				   PM8917_L33_TEST_BANK2_1P2);
+	else
+		return -EINVAL;
+	if (ret)
+		return ret;
+
+	if (desc == &pm8917_l33_desc) {
+		ret = regmap_update_bits(config.regmap, PM8917_L33_CTRL,
+					 PM8917_LDO_PULL_DOWN |
+					 PM8917_LDO_VPROG_MASK,
+					 PM8917_LDO_PULL_DOWN |
+					 PM8917_L33_1P2_VPROG);
 		if (ret)
 			return ret;
-		goto register_ldo;
 	}
 
-	ret = regmap_write(config.regmap, PM8917_L33_TEST,
-			   PM8917_L33_TEST_BANK2_1P2);
-	if (ret)
-		return ret;
-
-	ret = regmap_update_bits(config.regmap, PM8917_L33_CTRL,
-				 PM8917_LDO_PULL_DOWN |
-				 PM8917_LDO_VPROG_MASK,
-				 PM8917_LDO_PULL_DOWN |
-				 PM8917_L33_1P2_VPROG);
-	if (ret)
-		return ret;
-
-register_ldo:
 	rdev = devm_regulator_register(&pdev->dev, desc, &config);
 
 	return PTR_ERR_OR_ZERO(rdev);
