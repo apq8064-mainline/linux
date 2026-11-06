@@ -321,7 +321,7 @@ enum apq8064_functions {
 };
 
 static const char * const cam_mclk_groups[] = {
-	"gpio4" "gpio5"
+	"gpio4", "gpio5"
 };
 static const char * const codec_mic_i2s_groups[] = {
 	"gpio34", "gpio35", "gpio36", "gpio37", "gpio38"
