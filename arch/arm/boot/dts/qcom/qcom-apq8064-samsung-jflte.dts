@@ -328,6 +328,22 @@
 	};
 };
 
+&gsbi5 {
+	qcom,mode = <GSBI_PROT_SPI>;
+	status = "okay";
+};
+
+&gsbi5_spi {
+	status = "okay";
+	num-cs = <1>;
+	pinctrl-0 = <&cam_spi5_pins>, <&cam_spi5_cs_pin>;
+
+	spidev@0 {
+		compatible = "rohm,dh2228fv";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+	};
+};
 
 &gsbi6 {
 	qcom,mode = <GSBI_PROT_UART_W_FC>;
@@ -919,6 +935,24 @@
 };
 
 &tlmm_pinmux {
+	/* GSBI5 QUP SPI for the M10MO firmware loader. gpio53 ("Funny CS0"
+	 * downstream) carries the loader's active-high CS; mainline spi_qup
+	 * only drives native CS active-low, so gpio53 stays a plain GPIO and
+	 * the update tool toggles it manually around transfers.
+	 */
+	cam_spi5_pins: cam-spi5-pins {
+		pins = "gpio51", "gpio52", "gpio54";
+		function = "gsbi5";
+		drive-strength = <12>;
+		bias-pull-down;
+	};
+
+	cam_spi5_cs_pin: cam-spi5-cs-pin {
+		pins = "gpio53";
+		function = "gpio";
+		drive-strength = <12>;
+		bias-disable;
+	};
 
 	hp_det_state: hp-det-state {
 		pins = "gpio81";
