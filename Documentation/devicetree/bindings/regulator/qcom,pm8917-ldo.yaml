@@ -11,7 +11,8 @@ maintainers:
 
 description:
   PM8917 provides additional LDOs controlled directly through SSBI instead
-  of RPM. L33 supplies 1.2 V and L34 supplies 2.2 V on the supported board.
+  of RPM. L33 supplies 1.2 V, L34 supplies 2.2 V and L35 supplies 1.8 V
+  on the supported board.
 
 allOf:
   - $ref: regulator.yaml#
@@ -21,6 +22,7 @@ properties:
     enum:
       - qcom,pm8917-l33
       - qcom,pm8917-l34
+      - qcom,pm8917-l35
 
 required:
   - compatible
