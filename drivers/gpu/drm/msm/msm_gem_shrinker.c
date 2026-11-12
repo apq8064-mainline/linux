@@ -221,15 +221,52 @@ msm_gem_shrinker_shrink(struct drm_device *dev, unsigned long nr_to_scan)
  */
 static const int vmap_shrink_limit = 15;
 
-static bool
-vmap_shrink(struct drm_gem_object *obj, struct ww_acquire_ctx *ticket)
+/*
+ * Unlike backing-page reclaim, dropping a cached vmap leaves the object in
+ * its current LRU.  drm_gem_lru_scan() requires successful callbacks to move
+ * objects out of that LRU, so use a separate walk for mapping-only reclaim.
+ */
+static unsigned int
+vmap_shrink_scan(struct drm_device *dev, struct drm_gem_lru *lru,
+		 unsigned int nr_to_unmap)
 {
-	if (!is_vunmapable(to_msm_bo(obj)))
-		return false;
+	struct drm_gem_lru scanned;
+	struct drm_gem_object *obj;
+	unsigned int unmapped = 0;
 
-	msm_gem_vunmap(obj);
+	drm_gem_lru_init(&scanned);
+	mutex_lock(&dev->gem_lru_mutex);
 
-	return true;
+	while (unmapped < nr_to_unmap) {
+		obj = list_first_entry_or_null(&lru->list, typeof(*obj), lru_node);
+		if (!obj)
+			break;
+
+		drm_gem_lru_move_tail_locked(&scanned, obj);
+		if (!kref_get_unless_zero(&obj->refcount))
+			continue;
+
+		mutex_unlock(&dev->gem_lru_mutex);
+
+		/* get_vaddr() can invoke us with this reservation already held. */
+		if (dma_resv_trylock(obj->resv)) {
+			if (is_vunmapable(to_msm_bo(obj))) {
+				msm_gem_vunmap(obj);
+				unmapped++;
+			}
+			dma_resv_unlock(obj->resv);
+		}
+
+		drm_gem_object_put(obj);
+		mutex_lock(&dev->gem_lru_mutex);
+	}
+
+	while ((obj = list_first_entry_or_null(&scanned.list, typeof(*obj), lru_node)))
+		drm_gem_lru_move_tail_locked(lru, obj);
+
+	mutex_unlock(&dev->gem_lru_mutex);
+
+	return unmapped;
 }
 
 static int
@@ -244,14 +281,10 @@ msm_gem_shrinker_vmap(struct notifier_block *nb, unsigned long event, void *ptr)
 		NULL,
 	};
 	unsigned idx, unmapped = 0;
-	unsigned long remaining = 0;
 
 	for (idx = 0; lrus[idx] && unmapped < vmap_shrink_limit; idx++) {
-		unmapped += drm_gem_lru_scan(priv->dev, lrus[idx],
-					     vmap_shrink_limit - unmapped,
-					     &remaining,
-					     vmap_shrink,
-					     NULL);
+		unmapped += vmap_shrink_scan(priv->dev, lrus[idx],
+					     vmap_shrink_limit - unmapped);
 	}
 
 	*(unsigned long *)ptr += unmapped;
