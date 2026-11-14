@@ -1150,6 +1150,7 @@ static int camss_buf_prepare(struct vb2_buffer *vb)
 	if (vb2_plane_size(vb, 0) < camss_frame_size(cam))
 		return -EINVAL;
 	vb2_set_plane_payload(vb, 0, camss_frame_size(cam));
+	to_vb2_v4l2_buffer(vb)->field = V4L2_FIELD_NONE;
 	return 0;
 }
 
