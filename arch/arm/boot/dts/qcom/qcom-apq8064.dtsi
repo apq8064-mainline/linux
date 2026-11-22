@@ -498,8 +498,8 @@
 
 			trips {
 				cpu_alert0: trip0 {
-					temperature = <75000>;
-					hysteresis = <2000>;
+					temperature = <70000>;
+					hysteresis = <5000>;
 					type = "passive";
 				};
 				cpu_crit0: trip1 {
@@ -509,12 +509,11 @@
 				};
 			};
 
-			cooling-maps {
-				map0 {
-					trip = <&cpu_alert0>;
-					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
-				};
-			};
+			/*
+			 * Sensor 7 reads a constant ~70 C whatever the load, so it
+			 * cannot drive throttling. The other three zones cool all
+			 * four CPUs instead.
+			 */
 		};
 
 		cpu1-thermal {
@@ -526,8 +525,8 @@
 
 			trips {
 				cpu_alert1: trip0 {
-					temperature = <75000>;
-					hysteresis = <2000>;
+					temperature = <70000>;
+					hysteresis = <5000>;
 					type = "passive";
 				};
 				cpu_crit1: trip1 {
@@ -540,7 +539,10 @@
 			cooling-maps {
 				map0 {
 					trip = <&cpu_alert1>;
-					cooling-device = <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -554,8 +556,8 @@
 
 			trips {
 				cpu_alert2: trip0 {
-					temperature = <75000>;
-					hysteresis = <2000>;
+					temperature = <70000>;
+					hysteresis = <5000>;
 					type = "passive";
 				};
 				cpu_crit2: trip1 {
@@ -568,7 +570,10 @@
 			cooling-maps {
 				map0 {
 					trip = <&cpu_alert2>;
-					cooling-device = <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -582,8 +587,8 @@
 
 			trips {
 				cpu_alert3: trip0 {
-					temperature = <75000>;
-					hysteresis = <2000>;
+					temperature = <70000>;
+					hysteresis = <5000>;
 					type = "passive";
 				};
 				cpu_crit3: trip1 {
@@ -596,7 +601,10 @@
 			cooling-maps {
 				map0 {
 					trip = <&cpu_alert3>;
-					cooling-device = <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
