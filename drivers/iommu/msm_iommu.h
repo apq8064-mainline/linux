@@ -48,6 +48,7 @@ struct msm_priv;
  * ctx_list:	list of 'struct msm_iommu_ctx_dev'
  * context_map: Bitmap to track allocated context banks
  * power_lost: Client has collapsed the embedded IOMMU; protected by msm_iommu_lock
+ * mirror_ctx1: Context bank 1 mirrors the domain (VCODEC port A)
  */
 struct msm_iommu_dev {
 	void __iomem *base;
@@ -64,6 +65,7 @@ struct msm_iommu_dev {
 	bool notifier_clocks_on;
 	struct notifier_block power_nb;
 	struct msm_priv *domain;
+	bool mirror_ctx1;
 
 	struct iommu_device iommu;
 };
