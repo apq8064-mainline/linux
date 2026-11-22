@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/qcom,apq8064-vidc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm APQ8064 VIDC 1080p codec
+
+maintainers:
+  - Alexandre MINETTE <contact@alex-min.fr>
+
+description: |
+  Register-mailbox video codec predating Venus/HFI. The non-secure firmware
+  is vidc_1080p.fw. Both AXI ports, including the firmware stream on port A,
+  must use the same address space. The VED power-domain provider owns the
+  footswitch, reset and clock sequencing, memory retention and RPM fabric
+  halt control. The codec's core clock handle is used to select its rate.
+
+properties:
+  compatible:
+    const: qcom,apq8064-vidc
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  clock-names:
+    const: core
+
+  power-domains:
+    maxItems: 1
+
+  iommus:
+    minItems: 26
+    maxItems: 26
+    description: |
+      Port A stream IDs 0, 1, 2, 5 through 15 and port B stream IDs 0, 1,
+      6 through 15. The firmware and frame-buffer streams share one mapping.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+  - clock-names
+  - power-domains
+  - iommus
+
+additionalProperties: false
