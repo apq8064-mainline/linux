@@ -1,6 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-only
 menu "Qualcomm PM Domains"
 
+config QCOM_APQ8064_VIDC_PD
+	bool "Qualcomm APQ8064 VIDC footswitch power domain"
+	depends on PM && OF && MFD_QCOM_RPM=y
+	select PM_GENERIC_DOMAINS
+	select PM_GENERIC_DOMAINS_OF
+	help
+	  Control the VED footswitch, codec clocks, resets and RPM fabric
+	  ports for the APQ8064 register-mailbox VIDC codec. The provider is
+	  built in because these SoC power resources are not hotpluggable.
+	  Restore the original rail and memory-retention state after use.
+
 config QCOM_CPR
 	tristate "Qualcomm Core Power Reduction (CPR) support"
 	depends on (ARCH_QCOM || COMPILE_TEST) && HAS_IOMEM
