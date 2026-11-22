@@ -1642,7 +1642,7 @@ static const struct freq_tbl clk_tbl_vcodec[] = {
 	F_MN( 48000000, P_PLL8, 1,  8),
 	F_MN( 54860000, P_PLL8, 1,  7),
 	F_MN( 96000000, P_PLL8, 1,  4),
-	F_MN(133330000, P_PLL2, 1,  6),
+	F_MN(133333333, P_PLL2, 1,  6),
 	F_MN(200000000, P_PLL2, 1,  4),
 	F_MN(228570000, P_PLL2, 2,  7),
 	F_MN(266670000, P_PLL2, 1,  3),
