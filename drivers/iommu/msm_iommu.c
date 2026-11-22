@@ -16,6 +16,7 @@
 #include <linux/list.h>
 #include <linux/spinlock.h>
 #include <linux/slab.h>
+#include <linux/of.h>
 #include <linux/iommu.h>
 #include <linux/clk.h>
 #include <linux/err.h>
@@ -129,6 +130,8 @@ static void __flush_iotlb(void *cookie)
 
 		list_for_each_entry(master, &iommu->ctx_list, list)
 			SET_CTX_TLBIALL(iommu->base, master->num, 0);
+		if (iommu->mirror_ctx1)
+			SET_CTX_TLBIALL(iommu->base, 1, 0);
 
 		__disable_clocks(iommu);
 	}
@@ -162,6 +165,8 @@ static void __flush_iotlb_range(unsigned long iova, size_t size,
 				va += granule;
 			} while (temp_size -= granule);
 		}
+		if (iommu->mirror_ctx1)
+			SET_CTX_TLBIALL(iommu->base, 1, 0);
 
 		__disable_clocks(iommu);
 	}
@@ -450,6 +455,17 @@ static int msm_iommu_attach_dev(struct iommu_domain *domain, struct device *dev,
 				__program_context(iommu->base, master->num,
 						  priv);
 			}
+			if (iommu->mirror_ctx1) {
+				/*
+				 * The VCODEC port A uses both of its context
+				 * banks for the same domain. Program bank 1
+				 * with a copy of the domain's configuration.
+				 */
+				SET_CBACR_N(iommu->base, 1, 0);
+				SET_CBVMID(iommu->base, 1, 0);
+				SET_CONTEXTIDR_ASID(iommu->base, 1, 1);
+				__program_context(iommu->base, 1, priv);
+			}
 			__disable_clocks(iommu);
 			list_add(&iommu->dom_node, &priv->list_attached);
 		}
@@ -487,6 +503,8 @@ static int msm_iommu_identity_attach(struct iommu_domain *identity_domain,
 			msm_iommu_free_ctx(iommu->context_map, master->num);
 			__reset_context(iommu->base, master->num);
 		}
+		if (iommu->mirror_ctx1)
+			__reset_context(iommu->base, 1);
 		__disable_clocks(iommu);
 	}
 fail:
@@ -777,6 +795,14 @@ static int msm_iommu_probe(struct platform_device *pdev)
 		return ret;
 	}
 	iommu->ncb = val;
+	iommu->mirror_ctx1 = of_device_is_compatible(iommu->dev->of_node,
+						     "qcom,apq8064-vcodec-a-iommu");
+	if (iommu->mirror_ctx1) {
+		if (iommu->ncb != 2)
+			return dev_err_probe(iommu->dev, -EINVAL,
+					     "VCODEC port A requires two context banks\n");
+		set_bit(1, iommu->context_map);
+	}
 
 	msm_iommu_reset(iommu->base, iommu->ncb);
 	SET_M(iommu->base, 0, 1);

@@ -44,6 +44,7 @@
  * dom_node:	list head for domain
  * ctx_list:	list of 'struct msm_iommu_ctx_dev'
  * context_map: Bitmap to track allocated context banks
+ * mirror_ctx1: Context bank 1 mirrors the domain (VCODEC port A)
  */
 struct msm_iommu_dev {
 	void __iomem *base;
@@ -56,6 +57,7 @@ struct msm_iommu_dev {
 	struct list_head dom_node;
 	struct list_head ctx_list;
 	DECLARE_BITMAP(context_map, IOMMU_MAX_CBS);
+	bool mirror_ctx1;
 
 	struct iommu_device iommu;
 };
