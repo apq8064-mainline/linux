@@ -6,6 +6,23 @@ source "drivers/media/platform/qcom/camss/Kconfig"
 source "drivers/media/platform/qcom/iris/Kconfig"
 source "drivers/media/platform/qcom/venus/Kconfig"
 
+config VIDEO_MSM8960_VIDC
+	tristate "Qualcomm APQ8064 VIDC H.264 encoder and decoder"
+	depends on ARM && OF && ARM_DMA_USE_IOMMU && MSM_IOMMU
+	depends on PM && MFD_QCOM_RPM=y
+	select QCOM_APQ8064_VIDC_PD
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_DMA_CONTIG
+	select VIDEOBUF2_VMALLOC
+	help
+	  Support for the register-mailbox VIDC 1080p video codec on
+	  APQ8064. This is not a Venus/HFI codec. The driver registers a
+	  stateful H.264 decoder and an H.264 encoder as V4L2 mem2mem
+	  devices. It needs the vidc_1080p.fw firmware.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called msm8960-vidc.
+
 config VIDEO_MSM8960_CAMSS
 	tristate "Qualcomm MSM8960/APQ8064 camera datapath"
 	depends on OF
