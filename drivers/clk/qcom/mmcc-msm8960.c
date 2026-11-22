@@ -1672,11 +1672,11 @@ static struct clk_dyn_rcg vcodec_src = {
 		.width = 8,
 	},
 	.s[0] = {
-		.src_sel_shift = 27,
+		.src_sel_shift = 0,
 		.parent_map = mmcc_pxo_pll8_pll2_map,
 	},
 	.s[1] = {
-		.src_sel_shift = 0,
+		.src_sel_shift = 27,
 		.parent_map = mmcc_pxo_pll8_pll2_map,
 	},
 	.mux_sel_bit = 13,
