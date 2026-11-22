@@ -167,13 +167,15 @@ static void __flush_iotlb_range(unsigned long iova, size_t size,
 			goto fail;
 
 		list_for_each_entry(master, &iommu->ctx_list, list) {
+			unsigned long va = iova;
+
 			temp_size = size;
 			do {
-				iova &= TLBIVA_VA;
-				iova |= GET_CONTEXTIDR_ASID(iommu->base,
-							    master->num);
-				SET_TLBIVA(iommu->base, master->num, iova);
-				iova += granule;
+				va &= TLBIVA_VA;
+				va |= GET_CONTEXTIDR_ASID(iommu->base,
+							  master->num);
+				SET_TLBIVA(iommu->base, master->num, va);
+				va += granule;
 			} while (temp_size -= granule);
 		}
 		if (iommu->mirror_ctx1)
