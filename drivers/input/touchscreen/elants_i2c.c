@@ -1112,14 +1112,15 @@ static irqreturn_t elants_i2c_irq(int irq, void *_dev)
 
 		case QUEUE_HEADER_NORMAL2: /* CMD_HEADER_REK */
 			/*
-			 * Depending on firmware version, eKTF3624 touchscreens
+			 * Depending on firmware version, touchscreens
 			 * may utilize one of these opcodes for the touch events:
 			 * 0x63 (NORMAL) and 0x66 (NORMAL2).  The 0x63 is used by
 			 * older firmware version and differs from 0x66 such that
 			 * touch pressure value needs to be adjusted.  The 0x66
 			 * opcode of newer firmware is equal to 0x63 of eKTH3500.
+			 * Some EKTH3500 firmwares also use 0x66 for touch events.
 			 */
-			if (ts->chip_id != EKTF3624)
+			if (ts->chip_id != EKTF3624 && ts->chip_id != EKTH3500)
 				break;
 
 			fallthrough;
@@ -1306,13 +1307,6 @@ static int elants_i2c_power_on(struct elants_data *ts)
 {
 	int error;
 
-	/*
-	 * If we do not have reset gpio assume platform firmware
-	 * controls regulators and does power them on for us.
-	 */
-	if (IS_ERR_OR_NULL(ts->reset_gpio))
-		return 0;
-
 	error = regulator_enable(ts->vcc33);
 	if (error) {
 		dev_err(&ts->client->dev,
@@ -1329,6 +1323,9 @@ static int elants_i2c_power_on(struct elants_data *ts)
 		regulator_disable(ts->vcc33);
 		return error;
 	}
+
+	if (IS_ERR_OR_NULL(ts->reset_gpio))
+		return 0;
 
 	/*
 	 * We need to wait a bit after powering on controller before
@@ -1353,9 +1350,9 @@ static void elants_i2c_power_off(void *_data)
 		 * pin once we shut off power to the controller.
 		 */
 		gpiod_set_value_cansleep(ts->reset_gpio, 1);
-		regulator_disable(ts->vccio);
-		regulator_disable(ts->vcc33);
 	}
+	regulator_disable(ts->vccio);
+	regulator_disable(ts->vcc33);
 }
 
 #ifdef CONFIG_ACPI
@@ -1519,6 +1516,13 @@ static int elants_i2c_probe(struct i2c_client *client)
 	}
 
 	/*
+	 * The eKTH3500 keeps scanning for touch in its low-power idle
+	 * mode, so the INT line (wake-capable via the TLMM summary
+	 * interrupt) can wake the system from sleep on touch.
+	 */
+	device_init_wakeup(&client->dev, 1);
+
+	/*
 	 * Platform code (ACPI, DTS) should normally set up interrupt
 	 * for us, but in case it did not let's fall back to using falling
 	 * edge to be compatible with older Chromebooks.
@@ -1558,8 +1562,10 @@ static int elants_i2c_suspend(struct device *dev)
 	if (device_may_wakeup(dev)) {
 		/*
 		 * The device will automatically enter idle mode
-		 * that has reduced power consumption.
+		 * that has reduced power consumption.  Arm the INT line
+		 * so a touch wakes the system.
 		 */
+		enable_irq_wake(client->irq);
 		return 0;
 	} else if (ts->keep_power_in_suspend) {
 		for (retry_cnt = 0; retry_cnt < MAX_RETRIES; retry_cnt++) {
@@ -1589,6 +1595,7 @@ static int elants_i2c_resume(struct device *dev)
 	int error;
 
 	if (device_may_wakeup(dev)) {
+		disable_irq_wake(client->irq);
 		elants_i2c_sw_reset(client);
 	} else if (ts->keep_power_in_suspend) {
 		for (retry_cnt = 0; retry_cnt < MAX_RETRIES; retry_cnt++) {

@@ -2,6 +2,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/clock/qcom,lcc-msm8960.h>
 
 #include "qcom-apq8064-v2.0.dtsi"
 #include "pm8821.dtsi"
@@ -78,6 +79,16 @@
 			};
 		};
 	};
+
+	sound {
+		compatible = "qcom,apq8064-tabla-snd-card";
+		model = "apq8064-tabla";
+		codec = <&tabla_codec>;
+		speaker-en-gpios = <&pm8921_gpio 19 GPIO_ACTIVE_HIGH>;
+		speaker-bottom-en-gpios = <&pm8921_gpio 18 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&spk_en_state>, <&spk_en2_state>;
+	};
 };
 
 &dsi0 {
@@ -142,6 +153,48 @@
 
 };
 
+/*
+ * GSBI2 I2C bus: motion/sensor hub with MPU6500 (accel/gyro, 0x68),
+ * AK8963 (magnetometer, 0x0c) and AL3320A (ALS, 0x1c). The stock kernel
+ * drives these from the DSPS coprocessor; here the AP polls them over
+ * I2C. pm8921_lvs4 (1.8V) is the bus pull-up rail and is kept on below.
+ */
+&gsbi2 {
+	qcom,mode = <GSBI_PROT_I2C>;
+	status = "okay";
+};
+
+&gsbi2_i2c {
+	status = "okay";
+	clock-frequency = <200000>;
+
+	mpu6500@68 {
+		compatible = "invensense,mpu6500";
+		reg = <0x68>;
+
+		/*
+		 * The sensor is mounted rotated 180 degrees about the Y axis
+		 * relative to the panel's natural landscape orientation. Without
+		 * this, the natural (upright) landscape reads as InverseLandscape
+		 * and the display renders upside-down. Flipping X (and Z) corrects
+		 * the 180-degree landscape error while leaving Y (portrait) intact.
+		 */
+		mount-matrix = "-1", "0", "0",
+						"0",  "1", "0",
+						"0",  "0", "-1";
+	};
+
+	ak8963@c {
+		compatible = "asahi-kasei,ak8963";
+		reg = <0xc>;
+	};
+
+	al3320a@1c {
+		compatible = "dynaimage,al3320a";
+		reg = <0x1c>;
+	};
+};
+
 &gsbi3 {
 	qcom,mode = <GSBI_PROT_I2C>;
 	status = "okay";
@@ -151,11 +204,22 @@
 	clock-frequency = <200000>;
 	status = "okay";
 
-	trackpad@10 {
+	touchscreen@10 {
 		compatible = "elan,ekth3500";
 		reg = <0x10>;
+
 		interrupt-parent = <&tlmm_pinmux>;
 		interrupts = <6 IRQ_TYPE_EDGE_FALLING>;
+
+		vcc33-supply = <&ext_3p3v>;
+		vccio-supply = <&pm8921_lvs7>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_pins>;
+
+		touchscreen-size-x = <2240>;
+		touchscreen-size-y = <1350>;
+		touchscreen-swapped-x-y;
+		touchscreen-inverted-x;
 	};
 };
 
@@ -222,6 +286,13 @@
 			bias-pull-down;
 		};
 
+		/* wcnss_wlan.0-iris_vddrfa */
+		pm8921_s2: s2 {
+			regulator-min-microvolt = <1300000>;
+			regulator-max-microvolt = <1300000>;
+			qcom,switch-mode-frequency = <1600000>;
+		};
+
 		/* msm otg HSUSB_VDDCX */
 		pm8921_s3: s3 {
 			regulator-min-microvolt = <500000>;
@@ -249,6 +320,12 @@
 			qcom,switch-mode-frequency = <3200000>;
 		};
 
+		s8 {
+			regulator-min-microvolt = <2200000>;
+			regulator-max-microvolt = <2200000>;
+			qcom,switch-mode-frequency = <1600000>;
+		};
+
 		/* mipi_dsi.1-dsi1_pll_vdda */
 		pm8921_l2: l2 {
 			regulator-min-microvolt = <1200000>;
@@ -265,6 +342,7 @@
 
 		/* msm_otg-HSUSB_1p8 */
 		pm8921_l4: l4 {
+			regulator-always-on;
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			bias-pull-down;
@@ -284,6 +362,12 @@
 		};
 
 		pm8921_l8: l8 {
+		};
+
+		/* wcnss_wlan.0-iris_vddpa */
+		pm8921_l10: l10 {
+			regulator-min-microvolt = <2900000>;
+			regulator-max-microvolt = <2900000>;
 		};
 
 		/* mipi_dsi.1-dsi1_avdd */
@@ -308,6 +392,12 @@
 			bias-pull-down;
 		};
 
+		/* wcnss_wlan.0-riva_vddmx */
+		pm8921_l24: l24 {
+			regulator-min-microvolt = <750000>;
+			regulator-max-microvolt = <1150000>;
+		};
+
 		/*
 		 * tabla2x-slim-CDC_VDDA_A_1P2V
 		 * tabla2x-slim-VDDD_CDC_D
@@ -322,7 +412,13 @@
 			bias-pull-down;
 		};
 
+		/* wcnss_wlan.0-iris_vdddig */
+		pm8921_lvs2: lvs2 {
+		};
+
+		/* I2C pull-up rail for the GSBI2 sensor bus; must stay on. */
 		pm8921_lvs4: lvs4 {
+			regulator-always-on;
 			bias-pull-down;
 		};
 
@@ -339,6 +435,12 @@
 		 */
 		pm8921_lvs7: lvs7 {
 			bias-pull-down;
+			regulator-always-on;
+		};
+		ncp {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			qcom,switch-mode-frequency = <1600000>;
 		};
 	};
 };
@@ -361,11 +463,114 @@
 	status = "okay";
 };
 
+&riva {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&riva_wlan_pin_a>;
+
+	vddcx-supply = <&pm8921_s3>;
+	vddmx-supply = <&pm8921_l24>;
+	vddpx-supply = <&pm8921_s4>;
+
+	iris {
+		vddxo-supply = <&pm8921_l4>;
+		vddrfa-supply = <&pm8921_s2>;
+		vddpa-supply = <&pm8921_l10>;
+		vdddig-supply = <&pm8921_lvs2>;
+	};
+};
+
+&slimbus {
+	pinctrl-names = "default";
+	pinctrl-0 = <&slimbus_default_state>;
+	status = "okay";
+
+	/*
+	 * A second TX channel for the second SLIM manager port (BAM pipe 25),
+	 * used for the right audio channel in stereo playback.
+	 */
+	dmas = <&slimbam 24>, <&slimbam 25>;
+	dma-names = "tx0", "tx1";
+
+	tabla_ifd: codec@0,0 {
+		compatible = "slim217,60";
+		reg = <0 0>;
+	};
+
+	tabla_codec: codec@1,0 {
+		compatible = "slim217,60";
+		reg = <1 0>;
+
+		clocks = <&lcc CODEC_I2S_SPKR_OSR_CLK>;
+		clock-names = "mclk";
+		pinctrl-names = "default";
+		pinctrl-0 = <&cdc_mclk_state>;
+
+		/*
+		 * WCD9310 RESET_B, on PM8921 physical GPIO34.  The
+		 * pinctrl-ssbi-gpio of_xlate() converts the physical
+		 * (1-based) PMIC pin number to the 0-based gpio chip
+		 * index, so the DTS offset is the physical number.
+		 */
+		reset-gpios = <&pm8921_gpio 34 GPIO_ACTIVE_LOW>;
+		slim-ifc-dev = <&tabla_ifd>;
+		#sound-dai-cells = <0>;
+
+		cdc-vdd-cp-supply = <&pm8921_s4>;
+		cdc-vdda-rx-supply = <&pm8921_s4>;
+		cdc-vdda-tx-supply = <&pm8921_s4>;
+		vddio-cdc-supply = <&pm8921_s4>;
+		vddd-cdc-d-supply = <&pm8921_l25>;
+		cdc-vdda-a-1p2v-supply = <&pm8921_l25>;
+	};
+};
+
+&slimbam {
+	status = "okay";
+};
+
+&tlmm_pinmux {
+	slimbus_default_state: slimbus-default-state {
+		pins = "gpio40", "gpio41";
+		function = "slimbus";
+		drive-strength = <8>;
+		bias-bus-hold;
+	};
+
+	cdc_mclk_state: cdc-mclk-state {
+		pins = "gpio39";
+		function = "codec_spkr_i2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+};
+
 &pm8921_gpio {
 	volume_keys_pin_a: volume-keys-active {
 		pins = "gpio4", "gpio38";
 		function = "normal";
 		bias-disable;
 		qcom,no-inversion;
+	};
+
+	spk_en_state: spk-en-state {
+		pins = "gpio19";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <PM8921_GPIO_S4>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+		drive-push-pull;
+		bias-disable;
+		output-low;
+	};
+
+	spk_en2_state: spk-en2-state {
+		pins = "gpio18";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <PM8921_GPIO_S4>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+		drive-push-pull;
+		bias-disable;
+		output-low;
 	};
 };

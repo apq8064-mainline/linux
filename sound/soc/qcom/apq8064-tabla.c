@@ -19,8 +19,8 @@ struct apq8064_tabla {
 	struct snd_soc_dai_link_component codec;
 	struct snd_soc_dai_link_component platform;
 	struct gpio_desc *spk_en;
+	struct gpio_desc *spk_en2;
 	struct snd_soc_jack headphone_jack;
-	struct snd_soc_jack_pin headphone_pin;
 	struct snd_soc_jack_gpio headphone_gpio;
 };
 
@@ -35,6 +35,12 @@ static int apq8064_tabla_spk_event(struct snd_soc_dapm_widget *w,
 				      event == SND_SOC_DAPM_PRE_PMU);
 	if (ret)
 		return ret;
+	ret = gpiod_set_value_cansleep(priv->spk_en2,
+				      event == SND_SOC_DAPM_PRE_PMU);
+	if (ret) {
+		gpiod_set_value_cansleep(priv->spk_en, 0);
+		return ret;
+	}
 	usleep_range(4000, 4500);
 	return 0;
 }
@@ -50,9 +56,9 @@ static const struct snd_soc_dapm_widget apq8064_tabla_widgets[] = {
 	SND_SOC_DAPM_OUT_DRV_E("Speaker Amplifier", SND_SOC_NOPM, 0, 0,
 			       NULL, 0, apq8064_tabla_spk_event,
 			       SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_OUTPUT("Speaker"),
-	SND_SOC_DAPM_OUTPUT("Earpiece"),
-	SND_SOC_DAPM_OUTPUT("Headphone"),
+	SND_SOC_DAPM_SPK("Speaker", NULL),
+	SND_SOC_DAPM_SPK("Earpiece", NULL),
+	SND_SOC_DAPM_HP("Headphone", NULL),
 };
 
 static const struct snd_soc_dapm_route apq8064_tabla_routes[] = {
@@ -64,18 +70,31 @@ static const struct snd_soc_dapm_route apq8064_tabla_routes[] = {
 	{ "Headphone", NULL, "HPHR" },
 };
 
+/* Only dual-amplifier boards wire the additional LINEOUT1/3 pair. */
+static const struct snd_soc_dapm_route apq8064_tabla_bottom_routes[] = {
+	{ "Speaker Amplifier", NULL, "LINEOUT1" },
+	{ "Speaker Amplifier", NULL, "LINEOUT3" },
+};
+
 static int apq8064_tabla_link_init(struct snd_soc_pcm_runtime *rtd)
 {
 	struct snd_soc_card *card = rtd->card;
 	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(card);
 	struct apq8064_tabla *priv = snd_soc_card_get_drvdata(card);
-	const unsigned int rx_slot = 138;
+	const unsigned int rx_slots[] = { 138, 139 };
 	int ret;
 
 	ret = snd_soc_dai_set_channel_map(snd_soc_rtd_to_codec(rtd, 0),
-					 0, NULL, 1, &rx_slot);
+					 0, NULL, ARRAY_SIZE(rx_slots), rx_slots);
 	if (ret)
 		return ret;
+
+	if (priv->spk_en2) {
+		ret = snd_soc_dapm_add_routes(dapm, apq8064_tabla_bottom_routes,
+					    ARRAY_SIZE(apq8064_tabla_bottom_routes));
+		if (ret)
+			return ret;
+	}
 
 	/* Start with the rear speaker; other outputs are selected explicitly. */
 	ret = snd_soc_dapm_enable_pin(dapm, "Speaker");
@@ -91,12 +110,16 @@ static int apq8064_tabla_link_init(struct snd_soc_pcm_runtime *rtd)
 	if (!device_property_present(card->dev, "hp-det-gpios"))
 		return 0;
 
-	priv->headphone_pin.pin = "Headphone";
-	priv->headphone_pin.mask = SND_JACK_HEADPHONE;
-	ret = snd_soc_card_jack_new_pins(card, "Headphone Jack",
-					 SND_JACK_HEADPHONE,
-					 &priv->headphone_jack,
-					 &priv->headphone_pin, 1);
+	/*
+	 * Report the jack state to userspace only. Do not let the jack drive
+	 * the "Headphone" DAPM pin from its IRQ work: that tears the headphone
+	 * chain down while the PCM is still streaming into it, which leaves
+	 * the SLIMbus RX transport stuck and silences the rear speaker until
+	 * an RX1 stream is restarted. UCM owns the pin through the
+	 * Headphone Switch control and changes it only after the stream moved.
+	 */
+	ret = snd_soc_card_jack_new(card, "Headphone Jack", SND_JACK_HEADPHONE,
+				    &priv->headphone_jack);
 	if (ret)
 		return ret;
 
@@ -113,9 +136,16 @@ static void apq8064_tabla_link_exit(struct snd_soc_pcm_runtime *rtd)
 	struct apq8064_tabla *priv = snd_soc_card_get_drvdata(rtd->card);
 
 	/* Stop GPIO work before the card and its DAPM widgets are removed. */
-	if (priv->headphone_gpio.jack)
+	if (priv->headphone_gpio.jack) {
 		snd_soc_jack_free_gpios(&priv->headphone_jack, 1,
 					&priv->headphone_gpio);
+		/*
+		 * The jack core puts the descriptor but keeps the pointer, and
+		 * would reuse it unrequested (active-low flag cleared) if the
+		 * card is registered again, e.g. after a codec rebind.
+		 */
+		priv->headphone_gpio.desc = NULL;
+	}
 }
 
 static void apq8064_tabla_put_codec_node(void *data)
@@ -138,6 +168,12 @@ static int apq8064_tabla_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->spk_en))
 		return dev_err_probe(dev, PTR_ERR(priv->spk_en),
 				     "failed to get speaker enable GPIO\n");
+
+	priv->spk_en2 = devm_gpiod_get_optional(dev, "speaker-bottom-en",
+						 GPIOD_OUT_LOW);
+	if (IS_ERR(priv->spk_en2))
+		return dev_err_probe(dev, PTR_ERR(priv->spk_en2),
+				     "failed to get bottom speaker enable GPIO\n");
 
 	priv->codec.of_node = of_parse_phandle(dev->of_node, "codec", 0);
 	if (!priv->codec.of_node)
@@ -169,6 +205,8 @@ static int apq8064_tabla_probe(struct platform_device *pdev)
 	card = &priv->card;
 	card->dev = dev;
 	card->owner = THIS_MODULE;
+	/* Codec pins are intermediate nodes; only board outputs are sinks. */
+	card->fully_routed = true;
 	card->dai_link = &priv->link;
 	card->num_links = 1;
 	card->controls = apq8064_tabla_controls;

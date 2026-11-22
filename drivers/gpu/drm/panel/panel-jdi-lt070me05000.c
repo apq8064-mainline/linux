@@ -38,6 +38,7 @@ struct jdi_panel {
 	struct backlight_device *backlight;
 
 	const struct drm_display_mode *mode;
+	bool supplies_enabled;
 };
 
 static inline struct jdi_panel *to_jdi_panel(struct drm_panel *panel)
@@ -102,7 +103,7 @@ static void jdi_panel_off(struct jdi_panel *jdi)
 	struct mipi_dsi_device *dsi = jdi->dsi;
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
 
-	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 	/* Reset error to continue power-down even if display off failed */
@@ -129,9 +130,12 @@ static int jdi_panel_unprepare(struct drm_panel *panel)
 
 	jdi_panel_off(jdi);
 
-	ret = regulator_bulk_disable(ARRAY_SIZE(jdi->supplies), jdi->supplies);
-	if (ret < 0)
-		dev_err(dev, "regulator disable failed, %d\n", ret);
+	if (jdi->supplies_enabled) {
+		ret = regulator_bulk_disable(ARRAY_SIZE(jdi->supplies), jdi->supplies);
+		if (ret < 0)
+			dev_err(dev, "regulator disable failed, %d\n", ret);
+		jdi->supplies_enabled = false;
+	}
 
 	gpiod_set_value(jdi->enable_gpio, 0);
 
@@ -153,17 +157,18 @@ static int jdi_panel_prepare(struct drm_panel *panel)
 		dev_err(dev, "regulator enable failed, %d\n", ret);
 		return ret;
 	}
+	jdi->supplies_enabled = true;
 
-	msleep(20);
+	msleep(50);
 
 	gpiod_set_value(jdi->dcdc_en_gpio, 1);
-	usleep_range(10, 20);
+	msleep(50);
 
 	gpiod_set_value(jdi->reset_gpio, 0);
-	usleep_range(10, 20);
+	msleep(120);
 
 	gpiod_set_value(jdi->enable_gpio, 1);
-	usleep_range(10, 20);
+	msleep(50);
 
 	ret = jdi_panel_init(jdi);
 	if (ret < 0) {
@@ -180,9 +185,12 @@ static int jdi_panel_prepare(struct drm_panel *panel)
 	return 0;
 
 poweroff:
-	ret = regulator_bulk_disable(ARRAY_SIZE(jdi->supplies), jdi->supplies);
-	if (ret < 0)
-		dev_err(dev, "regulator disable failed, %d\n", ret);
+	if (jdi->supplies_enabled) {
+		ret = regulator_bulk_disable(ARRAY_SIZE(jdi->supplies), jdi->supplies);
+		if (ret < 0)
+			dev_err(dev, "regulator disable failed, %d\n", ret);
+		jdi->supplies_enabled = false;
+	}
 
 	gpiod_set_value(jdi->enable_gpio, 0);
 
@@ -203,7 +211,21 @@ static int jdi_panel_enable(struct drm_panel *panel)
 }
 
 static const struct drm_display_mode default_mode = {
-		.clock = 155493,
+	/*
+	 * The mode's nominal clock (155493 kHz) cannot be produced by the
+	 * DSI PLL: for this lane config the VCO settles at 932 MHz, giving
+	 * an actual pixel clock of 932/2/3 = 155333333 Hz (and byte clock
+	 * 932/8 = 116.5 MBaud). Programming the nominal rate leaves a
+	 * ~160 kHz (0.1%) mismatch between the frame period derived from
+	 * the mode and the hardware clock; MDP4 and the DSI video engine
+	 * drift apart until the primary interface underflows, showing up as
+	 * periodic 'vblank time out' bursts and visible flicker.
+	 *
+	 * Program the actually achievable rate (59.94 Hz instead of 60 Hz,
+	 * invisible to the panel) so all timing derived from the mode
+	 * matches the hardware.
+	 */
+		.clock = 155333,
 		.hdisplay = 1200,
 		.hsync_start = 1200 + 48,
 		.hsync_end = 1200 + 48 + 32,
@@ -240,42 +262,27 @@ static int jdi_panel_get_modes(struct drm_panel *panel,
 	return 1;
 }
 
-static int dsi_dcs_bl_get_brightness(struct backlight_device *bl)
-{
-	struct mipi_dsi_device *dsi = bl_get_data(bl);
-	int ret;
-	u16 brightness = bl->props.brightness;
-
-	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-
-	ret = mipi_dsi_dcs_get_display_brightness(dsi, &brightness);
-	if (ret < 0)
-		return ret;
-
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-
-	return brightness & 0xff;
-}
-
+/*
+ * This panel does not implement the DCS GET_DISPLAY_BRIGHTNESS (0x52)
+ * command; reading it times out and permanently wedges the DSI command
+ * path until a full re-init. Report the software-tracked brightness
+ * instead (the backlight core falls back to props.brightness when no
+ * get_brightness op is provided).
+ */
 static int dsi_dcs_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
 	int ret;
 
-	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-
 	ret = mipi_dsi_dcs_set_display_brightness(dsi, bl->props.brightness);
 	if (ret < 0)
 		return ret;
-
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
 	return 0;
 }
 
 static const struct backlight_ops dsi_bl_ops = {
 	.update_status = dsi_dcs_bl_update_status,
-	.get_brightness = dsi_dcs_bl_get_brightness,
 };
 
 static struct backlight_device *
@@ -371,6 +378,8 @@ static int jdi_panel_probe(struct mipi_dsi_device *dsi)
 
 	if (IS_ERR(jdi))
 		return PTR_ERR(jdi);
+
+	jdi->base.prepare_prev_first = true;
 
 	mipi_dsi_set_drvdata(dsi, jdi);
 
