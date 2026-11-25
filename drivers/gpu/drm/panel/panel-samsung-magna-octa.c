@@ -550,9 +550,9 @@ static const struct drm_display_mode magna_octa_mode = {
 	.hsync_end = 1080 + 145 + 10,
 	.htotal = 1080 + 145 + 10 + 50,
 	.vdisplay = 1920,
-	.vsync_start = 1920 + 10,
-	.vsync_end = 1920 + 10 + 2,
-	.vtotal = 1920 + 10 + 2 + 4,
+	.vsync_start = 1920 + 14,
+	.vsync_end = 1920 + 14 + 2,
+	.vtotal = 1920 + 14 + 2,
 	.width_mm = 62,
 	.height_mm = 111,
 };
