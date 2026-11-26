@@ -234,6 +234,11 @@ static void max77693_recharge_work(struct work_struct *work)
 	details &= CHG_DETAILS_01_CHG_MASK;
 	mode &= 0xf;
 	if (chg->recharge_pending) {
+		/* Another owner may already have re-enabled charging. */
+		if (mode & CHG_CNFG_00_CHG_MASK) {
+			chg->recharge_pending = false;
+			goto reset_count;
+		}
 		/* Only finish our own restart, never clear a hardware fault. */
 		if (mode != CHG_CNFG_00_BUCK_MASK ||
 		    details != MAX77693_CHARGING_OFF)
