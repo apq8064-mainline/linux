@@ -824,6 +824,109 @@ static int clk_dyn_rcg_set_rate_and_parent(struct clk_hw *hw,
 	return __clk_dyn_rcg_set_rate(hw, rate);
 }
 
+#define GP_CLK_INVERT BIT(10)
+
+static int clk_rcg_gp_get_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
+{
+	struct clk_rcg *rcg = to_clk_rcg(hw);
+	u32 ns, md, m, n, d, mode;
+	u32 mask = BIT(rcg->mn.width) - 1;
+	int ret;
+
+	if (!rcg->mn.width)
+		return -EINVAL;
+
+	ret = regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
+	if (ret)
+		return ret;
+
+	mode = reg_to_mnctr_mode(&rcg->mn, ns);
+	if (!mode) {
+		duty->num = 1;
+		duty->den = 2;
+		return 0;
+	}
+	if (mode != MNCTR_MODE_DUAL)
+		return -EINVAL;
+
+	ret = regmap_read(rcg->clkr.regmap, rcg->md_reg, &md);
+	if (ret)
+		return ret;
+
+	m = md_to_m(&rcg->mn, md);
+	n = ns_m_to_n(&rcg->mn, ns, m);
+	d = ~md & mask;
+	if (!m || n <= m || !d || d > 2 * n)
+		return -EINVAL;
+
+	duty->den = 2 * n;
+	duty->num = ns & GP_CLK_INVERT ? 2 * n - d : d;
+
+	return 0;
+}
+
+static int clk_rcg_gp_set_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
+{
+	struct clk_rcg *rcg = to_clk_rcg(hw);
+	u32 ns, md, m, n, d, max_d, mode, num = duty->num;
+	u32 mask = BIT(rcg->mn.width) - 1;
+	bool invert = num > duty->den / 2;
+	int ret;
+
+	if (!rcg->mn.width)
+		return -EINVAL;
+
+	ret = regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
+	if (ret)
+		return ret;
+
+	mode = reg_to_mnctr_mode(&rcg->mn, ns);
+	if (!mode)
+		return (u64)duty->num * 2 == duty->den ? 0 : -EINVAL;
+	if (mode != MNCTR_MODE_DUAL)
+		return -EINVAL;
+
+	ret = regmap_read(rcg->clkr.regmap, rcg->md_reg, &md);
+	if (ret)
+		return ret;
+
+	m = md_to_m(&rcg->mn, md);
+	n = ns_m_to_n(&rcg->mn, ns, m);
+	if (!m || n <= m)
+		return -EINVAL;
+
+	max_d = min(mask, min(n, 2 * (n - m)));
+	if (m > max_d)
+		return -EINVAL;
+
+	if (invert)
+		num = duty->den - num;
+
+	/* D stores the complement of twice the pulse width. */
+	d = DIV_ROUND_CLOSEST_ULL((u64)n * num * 2, duty->den);
+	d = clamp_val(d, m, max_d);
+
+	ret = regmap_update_bits(rcg->clkr.regmap, rcg->md_reg, mask, ~d);
+	if (ret)
+		return ret;
+
+	return regmap_update_bits(rcg->clkr.regmap, rcg->ns_reg,
+				  GP_CLK_INVERT, invert ? GP_CLK_INVERT : 0);
+}
+
+const struct clk_ops clk_rcg_gp_ops = {
+	.enable = clk_enable_regmap,
+	.disable = clk_disable_regmap,
+	.get_parent = clk_rcg_get_parent,
+	.set_parent = clk_rcg_set_parent,
+	.recalc_rate = clk_rcg_recalc_rate,
+	.determine_rate = clk_rcg_determine_rate,
+	.set_rate = clk_rcg_set_rate,
+	.get_duty_cycle = clk_rcg_gp_get_duty_cycle,
+	.set_duty_cycle = clk_rcg_gp_set_duty_cycle,
+};
+EXPORT_SYMBOL_GPL(clk_rcg_gp_ops);
+
 const struct clk_ops clk_rcg_ops = {
 	.enable = clk_enable_regmap,
 	.disable = clk_disable_regmap,
