@@ -116,6 +116,23 @@
 				maxim,fast-charge-current-microamp = <2100000>;
 			};
 
+			led {
+				compatible = "maxim,max77693-led";
+				maxim,boost-mode = <LEDS_BOOST_ADAPTIVE>;
+				maxim,boost-mvout = <3300>;
+				maxim,mvsys-min = <2895>;
+
+				flash-led {
+					label = "white:flash";
+					function = LED_FUNCTION_FLASH;
+					color = <LED_COLOR_ID_WHITE>;
+					led-sources = <0>;
+					led-max-microamp = <109375>;
+					flash-max-microamp = <625000>;
+					flash-max-timeout-us = <187500>;
+				};
+			};
+
 			regulators {
 				/* Keep charging enabled independently of bootloader state. */
 				CHARGER {
