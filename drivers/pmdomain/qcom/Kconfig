@@ -1,6 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-only
 menu "Qualcomm PM Domains"
 
+config QCOM_APQ8064_GFX3D_PD
+	bool "Qualcomm APQ8064 GFX3D power domain"
+	depends on (ARCH_QCOM || COMPILE_TEST) && PM && OF
+	depends on COMMON_CLK && RESET_CONTROLLER
+	select PM_GENERIC_DOMAINS
+	select PM_GENERIC_DOMAINS_OF
+	select REGMAP
+	help
+	  Control the GPU rail switch and clamp/reset sequence on APQ8064.
+	  This switch lives in the MMSS clock controller rather than a PMIC.
+	  The GPU and its embedded SMMUs share this power domain, allowing
+	  their drivers to coordinate state restoration through genpd.
+
 config QCOM_APQ8064_VIDC_PD
 	bool "Qualcomm APQ8064 VIDC footswitch power domain"
 	depends on PM && OF && MFD_QCOM_RPM=y
