@@ -66,6 +66,46 @@ bool msm_gpu_no_components(void)
 	return separate_gpu_kms;
 }
 
+/*
+ * Downstream policy, intentionally not for upstream: keep A320 awake while
+ * a display is active and permit collapse after ten idle seconds otherwise.
+ * The hardware power-domain and SMMU restore support does not require this.
+ */
+#define A320_SCREEN_OFF_IDLE_MS 10000
+
+static void msm_gpu_display_worker(struct work_struct *work)
+{
+	struct msm_drm_private *priv = container_of(work, struct msm_drm_private,
+						  gpu_display_work);
+	struct msm_gpu *gpu = READ_ONCE(priv->gpu);
+	struct device *dev;
+
+	if (!gpu || !gpu->a320_power_collapse || !priv->kms)
+		return;
+	dev = &gpu->pdev->dev;
+	pm_runtime_set_autosuspend_delay(dev, A320_SCREEN_OFF_IDLE_MS);
+	if (READ_ONCE(priv->gpu_active_crtcs)) {
+		pm_runtime_forbid(dev);
+	} else {
+		/* Require a full idle interval after the last display turns off. */
+		pm_runtime_mark_last_busy(dev);
+		pm_runtime_allow(dev);
+	}
+}
+
+void msm_gpu_display_active(struct drm_device *dev, unsigned int crtc, bool active)
+{
+	struct msm_drm_private *priv = dev->dev_private;
+
+	if (WARN_ON(crtc >= MAX_CRTCS))
+		return;
+	if (active)
+		set_bit(crtc, &priv->gpu_active_crtcs);
+	else
+		clear_bit(crtc, &priv->gpu_active_crtcs);
+	queue_work(system_freezable_wq, &priv->gpu_display_work);
+}
+
 static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_ops)
 {
 	struct platform_device *pdev = to_platform_device(dev);
@@ -91,6 +131,8 @@ static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_op
 
 	if (priv->kms)
 		msm_drm_kms_uninit(dev);
+
+	cancel_work_sync(&priv->gpu_display_work);
 
 	if (gpu_ops)
 		gpu_ops->unbind(dev, dev, NULL);
@@ -121,6 +163,8 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 	ddev->dev_private = priv;
 	priv->dev = ddev;
 
+	priv->gpu_active_crtcs = 0;
+	INIT_WORK(&priv->gpu_display_work, msm_gpu_display_worker);
 	INIT_LIST_HEAD(&priv->objects);
 	mutex_init(&priv->obj_lock);
 
@@ -202,8 +246,11 @@ static void load_gpu(struct drm_device *dev)
 
 	mutex_lock(&init_lock);
 
-	if (!priv->gpu)
+	if (!priv->gpu) {
 		priv->gpu = adreno_load_gpu(dev);
+		if (priv->gpu)
+			queue_work(system_freezable_wq, &priv->gpu_display_work);
+	}
 
 	mutex_unlock(&init_lock);
 }

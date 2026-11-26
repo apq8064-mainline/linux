@@ -283,6 +283,7 @@ static void mdp4_crtc_atomic_disable(struct drm_crtc *crtc,
 	}
 
 	mdp4_crtc->enabled = false;
+	msm_gpu_display_active(crtc->dev, drm_crtc_index(crtc), false);
 }
 
 static void mdp4_crtc_atomic_enable(struct drm_crtc *crtc,
@@ -308,6 +309,7 @@ static void mdp4_crtc_atomic_enable(struct drm_crtc *crtc,
 	crtc_flush(crtc, drm_atomic_get_old_crtc_state(state, crtc)->plane_mask);
 
 	mdp4_crtc->enabled = true;
+	msm_gpu_display_active(crtc->dev, drm_crtc_index(crtc), true);
 }
 
 static int mdp4_crtc_atomic_check(struct drm_crtc *crtc,
