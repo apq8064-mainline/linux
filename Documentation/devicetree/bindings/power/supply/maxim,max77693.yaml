@@ -20,6 +20,19 @@ properties:
   compatible:
     const: maxim,max77693-charger
 
+  fuel-gauge:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Fuel gauge supplying battery voltage for software recharge.
+
+  maxim,recharge-threshold-microvolt:
+    description: |
+      Restart a completed charge cycle after two consecutive battery voltage
+      readings at or below this threshold, sampled 30 seconds apart. Must be
+      below maxim,constant-microvolt. If absent, software recharge is disabled.
+      Hardware charging faults are not restarted.
+    minimum: 3650000
+    maximum: 4399999
+
   maxim,constant-microvolt:
     description: |
       Battery constant voltage in uV. The charger will operate in fast
@@ -73,6 +86,9 @@ properties:
       be reduced to reach the threshold voltage.
     enum: [4300000, 4700000, 4800000, 4900000]
     default: 4300000
+
+dependentRequired:
+  maxim,recharge-threshold-microvolt: [fuel-gauge]
 
 required:
   - compatible
