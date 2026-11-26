@@ -1235,8 +1235,8 @@ int adreno_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 	init_completion(&adreno_gpu->fault_coredump_done);
 	complete_all(&adreno_gpu->fault_coredump_done);
 
-	pm_runtime_set_autosuspend_delay(dev,
-		adreno_gpu->info->inactive_period);
+	gpu->a320_power_collapse = adreno_is_a320(adreno_gpu) && dev->pm_domain;
+	pm_runtime_set_autosuspend_delay(dev, adreno_gpu->info->inactive_period);
 	pm_runtime_use_autosuspend(dev);
 
 	/*
@@ -1258,6 +1258,13 @@ void adreno_gpu_cleanup(struct adreno_gpu *adreno_gpu)
 
 	for (i = 0; i < ARRAY_SIZE(adreno_gpu->info->fw); i++)
 		release_firmware(adreno_gpu->fw[i]);
+
+	if (gpu->boot_pm_ref) {
+		/* No jobs can exist before lazy firmware initialization succeeds. */
+		pm_runtime_allow(&gpu->pdev->dev);
+		WARN_ON_ONCE(pm_runtime_put_sync_suspend(&gpu->pdev->dev) < 0);
+		gpu->boot_pm_ref = false;
+	}
 
 	if (priv && pm_runtime_enabled(&priv->gpu_pdev->dev))
 		pm_runtime_disable(&priv->gpu_pdev->dev);

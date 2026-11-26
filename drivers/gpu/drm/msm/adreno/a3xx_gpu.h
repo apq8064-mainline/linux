@@ -20,6 +20,7 @@ struct a3xx_gpu {
 
 	/* if OCMEM is used for GMEM: */
 	struct adreno_ocmem ocmem;
+	bool irq_suspended;
 
 	struct drm_gem_object *tlbi_nop_bo;
 	u64 tlbi_nop_iova;

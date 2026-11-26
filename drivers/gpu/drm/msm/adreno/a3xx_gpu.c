@@ -611,16 +611,50 @@ static int a3xx_vbif_halt(struct msm_gpu *gpu)
 
 static int a3xx_pm_suspend(struct msm_gpu *gpu)
 {
+	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(to_adreno_gpu(gpu));
 	int ret;
 
-	if (!a3xx_idle(gpu))
+	if (!gpu->needs_hw_init && !a3xx_idle(gpu))
 		return -EBUSY;
 
-	ret = a3xx_vbif_halt(gpu);
-	if (ret)
+	if (gpu->a320_power_collapse) {
+		/* A320's VBIF halt never acknowledges; use its footswitch reset. */
+		disable_irq(gpu->irq);
+		a3xx_gpu->irq_suspended = true;
+	} else {
+		ret = a3xx_vbif_halt(gpu);
+		if (ret)
+			return ret;
+	}
+
+	ret = msm_gpu_pm_suspend(gpu);
+	if (ret && a3xx_gpu->irq_suspended) {
+		a3xx_gpu->irq_suspended = false;
+		enable_irq(gpu->irq);
+	}
+	if (!ret && gpu->a320_power_collapse)
+		dev_dbg(&gpu->pdev->dev, "A320 clocks stopped for runtime suspend\n");
+	return ret;
+}
+
+static int a3xx_pm_resume(struct msm_gpu *gpu)
+{
+	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(to_adreno_gpu(gpu));
+	int ret;
+
+	ret = msm_gpu_pm_resume(gpu);
+	if (ret || !gpu->a320_power_collapse)
 		return ret;
 
-	return msm_gpu_pm_suspend(gpu);
+	/* The first submit must restore userspace context even on the same ring. */
+	for (int i = 0; i < gpu->nr_rings; i++)
+		gpu->rb[i]->cur_ctx_seqno = 0;
+	if (a3xx_gpu->irq_suspended) {
+		a3xx_gpu->irq_suspended = false;
+		enable_irq(gpu->irq);
+		dev_dbg(&gpu->pdev->dev, "A320 resumed after domain restoration\n");
+	}
+	return 0;
 }
 
 static u32 a3xx_get_rptr(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
@@ -736,7 +770,7 @@ const struct adreno_gpu_funcs a3xx_gpu_funcs = {
 		.set_param = adreno_set_param,
 		.hw_init = a3xx_hw_init,
 		.pm_suspend = a3xx_pm_suspend,
-		.pm_resume = msm_gpu_pm_resume,
+		.pm_resume = a3xx_pm_resume,
 		.recover = a3xx_recover,
 		.submit = a3xx_submit,
 		.active_ring = adreno_active_ring,

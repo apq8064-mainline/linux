@@ -103,9 +103,14 @@ struct msm_gpu *adreno_load_gpu(struct drm_device *dev)
 	 * Now that we have firmware loaded, and are ready to begin
 	 * booting the gpu, go ahead and enable runpm:
 	 */
-	pm_runtime_enable(&pdev->dev);
-
-	ret = pm_runtime_get_sync(&pdev->dev);
+	if (gpu->boot_pm_ref) {
+		/* Reuse the reference protecting SMMU setup until firmware arrives. */
+		gpu->boot_pm_ref = false;
+		ret = 0;
+	} else {
+		pm_runtime_enable(&pdev->dev);
+		ret = pm_runtime_get_sync(&pdev->dev);
+	}
 	if (ret < 0) {
 		pm_runtime_put_noidle(&pdev->dev);
 		DRM_DEV_ERROR(dev->dev, "Couldn't power up the GPU: %d\n", ret);
@@ -132,6 +137,11 @@ struct msm_gpu *adreno_load_gpu(struct drm_device *dev)
 	return gpu;
 
 err_put_rpm:
+	if (gpu->a320_power_collapse) {
+		/* Preserve the reference for a firmware/hw-init retry. */
+		gpu->boot_pm_ref = true;
+		return NULL;
+	}
 	pm_runtime_put_sync_suspend(&pdev->dev);
 err_disable_rpm:
 	pm_runtime_disable(&pdev->dev);
@@ -257,7 +267,7 @@ static void adreno_unbind(struct device *dev, struct device *master,
 	struct msm_drm_private *priv = dev_get_drvdata(master);
 	struct msm_gpu *gpu = dev_to_gpu(dev);
 
-	if (pm_runtime_enabled(dev))
+	if (pm_runtime_enabled(dev) && !gpu->boot_pm_ref)
 		WARN_ON_ONCE(adreno_system_suspend(dev));
 	gpu->funcs->destroy(gpu);
 
@@ -388,8 +398,9 @@ static int adreno_system_suspend(struct device *dev)
 	 * retention), so the GPU wedges on resume with every
 	 * translation faulting.  Runtime PM is likewise forbidden on
 	 * A320 (see adreno_gpu_init()); keep the GPU running here too.
+	 * Boards opting into the footswitch/SMMU restore path may collapse.
 	 */
-	if (adreno_is_a320(to_adreno_gpu(gpu)))
+	if (adreno_is_a320(to_adreno_gpu(gpu)) && !gpu->a320_power_collapse)
 		ret = 0;
 	else
 		ret = pm_runtime_force_suspend(dev);
@@ -403,17 +414,17 @@ out:
 static int adreno_system_resume(struct device *dev)
 {
 	struct msm_gpu *gpu = dev_to_gpu(dev);
+	int ret = 0;
 
 	if (!gpu)
 		return 0;
 
-	resume_scheduler(gpu);
-
-	/* The A320 was not suspended (see adreno_system_suspend()). */
-	if (adreno_is_a320(to_adreno_gpu(gpu)))
-		return 0;
-
-	return pm_runtime_force_resume(dev);
+	/* Legacy A320 boards did not suspend their GPU. */
+	if (!adreno_is_a320(to_adreno_gpu(gpu)) || gpu->a320_power_collapse)
+		ret = pm_runtime_force_resume(dev);
+	if (!ret)
+		resume_scheduler(gpu);
+	return ret;
 }
 
 static const struct dev_pm_ops adreno_pm_ops = {
