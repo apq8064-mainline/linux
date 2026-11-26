@@ -1583,6 +1583,7 @@ static struct clk_branch gsbi12_qup_clk = {
 };
 
 static const struct freq_tbl clk_tbl_gp[] = {
+	{ 52325, P_PXO, 3, 1, 172 },
 	{ 9600000, P_CXO,  2, 0, 0 },
 	{ 13500000, P_PXO,  2, 0, 0 },
 	{ 19200000, P_CXO,  1, 0, 0 },
@@ -1725,8 +1726,8 @@ static struct clk_rcg gp2_src = {
 			.name = "gp2_src",
 			.parent_data = gcc_pxo_pll8_cxo,
 			.num_parents = ARRAY_SIZE(gcc_pxo_pll8_cxo),
-			.ops = &clk_rcg_ops,
-			.flags = CLK_SET_RATE_GATE,
+			.ops = &clk_rcg_gp_ops,
+			.flags = CLK_SET_PARENT_GATE,
 		},
 	}
 };
