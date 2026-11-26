@@ -24,6 +24,23 @@
 		stdout-path = "serial0:115200n8";
 	};
 
+	app_thermistor: thermistor {
+		compatible = "samsung,1404-001221";
+		io-channels = <&app_thm_scale 0>;
+		pullup-uv = <2040000>;
+		pullup-ohm = <124000>;
+		pulldown-ohm = <0>;
+	};
+
+	/* Convert XOADC microvolts to the millivolts expected by ntc-thermistor. */
+	app_thm_scale: voltage-divider {
+		compatible = "voltage-divider";
+		io-channels = <&pm8921_xoadc 0x01 0x06>;
+		full-ohms = <1>;
+		output-ohms = <1000>;
+		#io-channel-cells = <1>;
+	};
+
 	reserved-memory {
 		#address-cells = <1>;
 		#size-cells = <1>;
@@ -544,6 +561,11 @@
 			bias-pull-down;
 		};
 
+		pm8921_l14: l14 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
 		/* touch_vdd (downstream Synaptics uses l17 at 3.3V) */
 		pm8921_l17: l17 {
 			regulator-min-microvolt = <3300000>;
@@ -844,7 +866,24 @@
 	status = "okay";
 };
 
+&pm8921_xoadc {
+	xoadc-ref-supply = <&pm8921_l14>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&app_therm_mpp_state>;
+
+	app_thm: adc-channel@106 {
+		reg = <0x01 0x06>;
+	};
+};
+
 &pm8921_mpps {
+	app_therm_mpp_state: app-therm-mpp-state {
+		pins = "mpp1";
+		function = "analog";
+		input-enable;
+		qcom,amux-route = <PMIC_MPP_AMUX_ROUTE_CH6>;
+	};
+
 	ice4_mpp_state: ice4-mpp-state {
 		pins = "mpp9", "mpp10";
 		function = "digital";
