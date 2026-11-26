@@ -18,7 +18,7 @@ static struct dma_fence *msm_job_run(struct drm_sched_job *job)
 	struct msm_gpu *gpu = submit->gpu;
 	struct drm_device *dev = gpu->dev;
 	unsigned nr_cmds = submit->nr_cmds;
-	int i;
+	int i, ret;
 
 	msm_fence_init(submit->hw_fence, fctx);
 
@@ -40,7 +40,11 @@ static struct dma_fence *msm_job_run(struct drm_sched_job *job)
 	if (submit->queue->ctx->closed)
 		submit->nr_cmds = 0;
 
-	msm_gpu_submit(gpu, submit);
+	ret = msm_gpu_submit(gpu, submit);
+	if (ret) {
+		dma_fence_set_error(submit->hw_fence, ret);
+		dma_fence_signal(submit->hw_fence);
+	}
 
 	submit->nr_cmds = nr_cmds;
 

@@ -40,6 +40,8 @@ static int enable_pwrrail(struct msm_gpu *gpu)
 		ret = regulator_enable(gpu->gpu_cx);
 		if (ret) {
 			DRM_DEV_ERROR(dev->dev, "failed to enable 'gpu_cx': %d\n", ret);
+			if (gpu->gpu_reg)
+				regulator_disable(gpu->gpu_reg);
 			return ret;
 		}
 	}
@@ -110,17 +112,23 @@ int msm_gpu_pm_resume(struct msm_gpu *gpu)
 
 	ret = enable_clk(gpu);
 	if (ret)
-		return ret;
+		goto disable_rail;
 
 	ret = enable_axi(gpu);
 	if (ret)
-		return ret;
+		goto disable_clocks;
 
 	msm_devfreq_resume(gpu);
 
 	gpu->needs_hw_init = true;
 
 	return 0;
+
+disable_clocks:
+	disable_clk(gpu);
+disable_rail:
+	disable_pwrrail(gpu);
+	return ret;
 }
 
 int msm_gpu_pm_suspend(struct msm_gpu *gpu)
@@ -786,16 +794,23 @@ void msm_gpu_retire(struct msm_gpu *gpu)
 }
 
 /* add bo's to gpu's ring, and kick gpu: */
-void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
+int msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 {
 	struct msm_ringbuffer *ring = submit->ring;
 	unsigned long flags;
+	int ret;
 
 	WARN_ON(!mutex_is_locked(&gpu->lock));
 
-	pm_runtime_get_sync(&gpu->pdev->dev);
+	ret = pm_runtime_resume_and_get(&gpu->pdev->dev);
+	if (ret < 0)
+		return ret;
 
-	msm_gpu_hw_init(gpu);
+	ret = msm_gpu_hw_init(gpu);
+	if (ret) {
+		pm_runtime_put_autosuspend(&gpu->pdev->dev);
+		return ret;
+	}
 
 	submit->seqno = submit->hw_fence->seqno;
 
@@ -823,6 +838,7 @@ void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 
 	pm_runtime_put(&gpu->pdev->dev);
 	hangcheck_timer_reset(gpu);
+	return 0;
 }
 
 /*
@@ -956,17 +972,33 @@ int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 	/* Acquire regulators: */
 	gpu->gpu_reg = devm_regulator_get(&pdev->dev, "vdd");
 	DBG("gpu_reg: %p", gpu->gpu_reg);
-	if (IS_ERR(gpu->gpu_reg))
+	if (IS_ERR(gpu->gpu_reg)) {
+		ret = PTR_ERR(gpu->gpu_reg);
+		if (ret == -EPROBE_DEFER)
+			goto fail;
 		gpu->gpu_reg = NULL;
+	}
 
 	gpu->gpu_cx = devm_regulator_get(&pdev->dev, "vddcx");
 	DBG("gpu_cx: %p", gpu->gpu_cx);
 	if (IS_ERR(gpu->gpu_cx))
 		gpu->gpu_cx = NULL;
 
+
 	platform_set_drvdata(pdev, &gpu->adreno_smmu);
 
 	msm_devfreq_init(gpu);
+
+	if (gpu->a320_power_collapse) {
+		/* Keep the shared domain on while attaching/programming its SMMUs. */
+		pm_runtime_enable(&pdev->dev);
+		ret = pm_runtime_resume_and_get(&pdev->dev);
+		if (ret < 0) {
+			pm_runtime_disable(&pdev->dev);
+			goto fail;
+		}
+		gpu->boot_pm_ref = true;
+	}
 
 	gpu->vm = gpu->funcs->create_vm(gpu, pdev);
 	if (IS_ERR(gpu->vm)) {
@@ -1062,6 +1094,7 @@ void msm_gpu_cleanup(struct msm_gpu *gpu)
 
 	msm_devfreq_cleanup(gpu);
 	msm_perfcntr_cleanup(gpu);
+
 
 	platform_set_drvdata(gpu->pdev, NULL);
 }
