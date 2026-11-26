@@ -6,6 +6,7 @@
 
 #define pr_fmt(fmt)	KBUILD_MODNAME ": " fmt
 #include <linux/kernel.h>
+#include <linux/pm_domain.h>
 #include <linux/init.h>
 #include <linux/platform_device.h>
 #include <linux/errno.h>
@@ -54,6 +55,9 @@ static struct msm_priv *to_msm_priv(struct iommu_domain *dom)
 static int __enable_clocks(struct msm_iommu_dev *iommu)
 {
 	int ret;
+
+	if (iommu->power_lost)
+		return -EHOSTDOWN;
 
 	ret = clk_enable(iommu->pclk);
 	if (ret)
@@ -120,8 +124,12 @@ static void __flush_iotlb(void *cookie)
 	struct msm_iommu_dev *iommu = NULL;
 	struct msm_iommu_ctx_dev *master;
 	int ret = 0;
+	unsigned long flags;
 
+	spin_lock_irqsave(&msm_iommu_lock, flags);
 	list_for_each_entry(iommu, &priv->list_attached, dom_node) {
+		if (iommu->power_lost)
+			continue;
 		ret = __enable_clocks(iommu);
 		if (ret)
 			goto fail;
@@ -132,7 +140,7 @@ static void __flush_iotlb(void *cookie)
 		__disable_clocks(iommu);
 	}
 fail:
-	return;
+	spin_unlock_irqrestore(&msm_iommu_lock, flags);
 }
 
 static void __flush_iotlb_range(unsigned long iova, size_t size,
@@ -142,9 +150,13 @@ static void __flush_iotlb_range(unsigned long iova, size_t size,
 	struct msm_iommu_dev *iommu = NULL;
 	struct msm_iommu_ctx_dev *master;
 	int ret = 0;
+	unsigned long flags;
 	int temp_size;
 
+	spin_lock_irqsave(&msm_iommu_lock, flags);
 	list_for_each_entry(iommu, &priv->list_attached, dom_node) {
+		if (iommu->power_lost)
+			continue;
 		ret = __enable_clocks(iommu);
 		if (ret)
 			goto fail;
@@ -164,7 +176,7 @@ static void __flush_iotlb_range(unsigned long iova, size_t size,
 	}
 
 fail:
-	return;
+	spin_unlock_irqrestore(&msm_iommu_lock, flags);
 }
 
 static void __flush_iotlb_walk(unsigned long iova, size_t size,
@@ -437,6 +449,7 @@ static int msm_iommu_attach_dev(struct iommu_domain *domain, struct device *dev,
 			}
 			__disable_clocks(iommu);
 			list_add(&iommu->dom_node, &priv->list_attached);
+			iommu->domain = priv;
 		}
 	}
 
@@ -444,6 +457,66 @@ fail:
 	spin_unlock_irqrestore(&msm_iommu_lock, flags);
 
 	return ret;
+}
+
+/* Domain notifications bracket the actual shared rail transition. */
+static int msm_iommu_power_notify(struct notifier_block *nb,
+				 unsigned long event, void *data)
+{
+	struct msm_iommu_dev *iommu = container_of(nb, struct msm_iommu_dev, power_nb);
+	struct msm_iommu_ctx_dev *master;
+	unsigned long flags;
+	bool was_power_lost;
+	int ret = 0;
+
+	spin_lock_irqsave(&msm_iommu_lock, flags);
+	switch (event) {
+	case GENPD_NOTIFY_PRE_OFF:
+	case GENPD_NOTIFY_PRE_ON:
+		/* Preflight clock failures while genpd can still abort the change. */
+		was_power_lost = iommu->power_lost;
+		iommu->power_lost = false;
+		ret = __enable_clocks(iommu);
+		if (!ret)
+			iommu->notifier_clocks_on = true;
+		iommu->power_lost = ret ? was_power_lost : true;
+		break;
+	case GENPD_NOTIFY_ON:
+		if (iommu->power_lost) {
+			msm_iommu_reset(iommu->base, iommu->ncb);
+			if (iommu->domain) {
+				list_for_each_entry(master, &iommu->ctx_list, list) {
+					config_mids(iommu, master);
+					__program_context(iommu->base, master->num, iommu->domain);
+				}
+				if (iommu->mirror_ctx1) {
+					SET_CBACR_N(iommu->base, 1, 0);
+					SET_CBVMID(iommu->base, 1, 0);
+					SET_CONTEXTIDR_ASID(iommu->base, 1, 1);
+					__program_context(iommu->base, 1, iommu->domain);
+				}
+			}
+			/* Complete context programming before clients can resume. */
+			wmb();
+			iommu->power_lost = false;
+		}
+		fallthrough;
+	case GENPD_NOTIFY_OFF:
+		if (iommu->notifier_clocks_on) {
+			__disable_clocks(iommu);
+			iommu->notifier_clocks_on = false;
+		}
+		break;
+	}
+	spin_unlock_irqrestore(&msm_iommu_lock, flags);
+	return notifier_from_errno(ret);
+}
+
+static void msm_iommu_remove_power_notifier(void *data)
+{
+	struct msm_iommu_dev *iommu = data;
+
+	dev_pm_genpd_remove_notifier(iommu->dev);
 }
 
 static int msm_iommu_identity_attach(struct iommu_domain *identity_domain,
@@ -460,10 +533,12 @@ static int msm_iommu_identity_attach(struct iommu_domain *identity_domain,
 		return 0;
 
 	priv = to_msm_priv(old);
-	free_io_pgtable_ops(priv->iop);
 
 	spin_lock_irqsave(&msm_iommu_lock, flags);
 	list_for_each_entry(iommu, &priv->list_attached, dom_node) {
+		iommu->domain = NULL;
+		if (iommu->power_lost)
+			continue;
 		ret = __enable_clocks(iommu);
 		if (ret)
 			goto fail;
@@ -476,6 +551,7 @@ static int msm_iommu_identity_attach(struct iommu_domain *identity_domain,
 	}
 fail:
 	spin_unlock_irqrestore(&msm_iommu_lock, flags);
+	free_io_pgtable_ops(priv->iop);
 	return ret;
 }
 
@@ -543,6 +619,14 @@ static phys_addr_t msm_iommu_iova_to_phys(struct iommu_domain *domain,
 	priv = to_msm_priv(domain);
 	iommu = list_first_entry(&priv->list_attached,
 				 struct msm_iommu_dev, dom_node);
+
+	if (iommu->power_lost) {
+		spin_unlock_irqrestore(&msm_iommu_lock, flags);
+		spin_lock_irqsave(&priv->pgtlock, flags);
+		ret = priv->iop->iova_to_phys(priv->iop, va);
+		spin_unlock_irqrestore(&priv->pgtlock, flags);
+		return ret;
+	}
 
 	if (list_empty(&iommu->ctx_list))
 		goto fail;
@@ -758,6 +842,9 @@ static int msm_iommu_probe(struct platform_device *pdev)
 	}
 	iommu->ncb = val;
 
+	ret = __enable_clocks(iommu);
+	if (ret)
+		return dev_err_probe(iommu->dev, ret, "Cannot enable probe clocks\n");
 	msm_iommu_reset(iommu->base, iommu->ncb);
 	SET_M(iommu->base, 0, 1);
 	SET_PAR(iommu->base, 0, 0);
@@ -766,6 +853,7 @@ static int msm_iommu_probe(struct platform_device *pdev)
 	par = GET_PAR(iommu->base, 0);
 	SET_V2PCFG(iommu->base, 0, 0);
 	SET_M(iommu->base, 0, 0);
+	__disable_clocks(iommu);
 
 	if (!par) {
 		pr_err("Invalid PAR value detected\n");
@@ -780,6 +868,18 @@ static int msm_iommu_probe(struct platform_device *pdev)
 	if (ret) {
 		pr_err("Request IRQ %d failed with ret=%d\n", iommu->irq, ret);
 		return ret;
+	}
+
+	if (iommu->dev->pm_domain) {
+		/* Only GPU instances currently describe this shared power boundary. */
+		iommu->power_nb.notifier_call = msm_iommu_power_notify;
+		ret = dev_pm_genpd_add_notifier(iommu->dev, &iommu->power_nb);
+		if (ret)
+			return dev_err_probe(iommu->dev, ret, "Cannot watch power domain\n");
+		ret = devm_add_action_or_reset(iommu->dev,
+					msm_iommu_remove_power_notifier, iommu);
+		if (ret)
+			return ret;
 	}
 
 	list_add(&iommu->dev_node, &qcom_iommu_devices);

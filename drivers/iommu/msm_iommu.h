@@ -8,6 +8,9 @@
 #include <linux/interrupt.h>
 #include <linux/iommu.h>
 #include <linux/clk.h>
+#include <linux/notifier.h>
+
+struct msm_priv;
 
 /* Sharability attributes of MSM IOMMU mappings */
 #define MSM_IOMMU_ATTR_NON_SH		0x0
@@ -44,6 +47,7 @@
  * dom_node:	list head for domain
  * ctx_list:	list of 'struct msm_iommu_ctx_dev'
  * context_map: Bitmap to track allocated context banks
+ * power_lost: Client has collapsed the embedded IOMMU; protected by msm_iommu_lock
  */
 struct msm_iommu_dev {
 	void __iomem *base;
@@ -56,6 +60,10 @@ struct msm_iommu_dev {
 	struct list_head dom_node;
 	struct list_head ctx_list;
 	DECLARE_BITMAP(context_map, IOMMU_MAX_CBS);
+	bool power_lost;
+	bool notifier_clocks_on;
+	struct notifier_block power_nb;
+	struct msm_priv *domain;
 
 	struct iommu_device iommu;
 };
