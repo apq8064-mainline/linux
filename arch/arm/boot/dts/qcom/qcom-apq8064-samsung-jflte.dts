@@ -24,6 +24,16 @@
 		stdout-path = "serial0:115200n8";
 	};
 
+	haptic_pwm: pwm {
+		compatible = "clk-pwm";
+		#pwm-cells = <2>;
+		clocks = <&gcc GP2_CLK>;
+		assigned-clocks = <&gcc GP2_CLK>;
+		assigned-clock-rates = <52325>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&haptic_pwm_state>;
+	};
+
 	app_thermistor: thermistor {
 		compatible = "samsung,1404-001221";
 		io-channels = <&app_thm_scale 0>;
@@ -131,6 +141,13 @@
 				 */
 				maxim,charge-input-current-limit-microamp = <500000>;
 				maxim,fast-charge-current-microamp = <2100000>;
+			};
+
+			motor-driver {
+				compatible = "maxim,max77693-haptic";
+				haptic-supply = <&pm8921_l8>;
+				pwms = <&haptic_pwm 0 19112>;
+				maxim,pwm-divisor = <256>;
 			};
 
 			led {
@@ -1016,6 +1033,13 @@
 };
 
 &tlmm_pinmux {
+	haptic_pwm_state: haptic-pwm-state {
+		pins = "gpio32";
+		function = "gp_clk_2a";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
 	/* GSBI5 QUP SPI for the M10MO firmware loader. gpio53 ("Funny CS0"
 	 * downstream) carries the loader's active-high CS; mainline spi_qup
 	 * only drives native CS active-low, so gpio53 stays a plain GPIO and
