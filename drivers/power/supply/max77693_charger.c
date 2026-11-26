@@ -5,7 +5,9 @@
 // Copyright (C) 2014 Samsung Electronics
 // Krzysztof Kozlowski <krzk@kernel.org>
 
+#include <linux/devm-helpers.h>
 #include <linux/module.h>
+#include <linux/property.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
@@ -21,6 +23,11 @@ struct max77693_charger {
 	struct device		*dev;
 	struct max77693_dev	*max77693;
 	struct power_supply	*charger;
+
+	struct delayed_work recharge_work;
+	u32 recharge_threshold_uv;	/* Zero disables software recharge. */
+	unsigned int recharge_count;
+	bool recharge_pending;
 
 	u32 constant_volt;
 	u32 min_system_volt;
@@ -197,6 +204,85 @@ static int max77693_get_online(struct regmap *regmap, int *val)
 	*val = (data & CHG_INT_OK_CHGIN_MASK) ? 1 : 0;
 
 	return 0;
+}
+
+/* Match Samsung's two-sample voltage check without guessing CHGRSTRT codes. */
+static void max77693_recharge_work(struct work_struct *work)
+{
+	struct max77693_charger *chg = container_of(to_delayed_work(work),
+					struct max77693_charger, recharge_work);
+	struct regmap *regmap = chg->max77693->regmap;
+	union power_supply_propval voltage;
+	unsigned long delay = 30 * HZ;
+	struct power_supply *gauge;
+	unsigned int mode, details;
+	int online, health, ret;
+
+	ret = max77693_get_online(regmap, &online);
+	if (ret || !online)
+		goto reset_count;
+	ret = max77693_get_battery_health(regmap, &health);
+	if (ret || health != POWER_SUPPLY_HEALTH_GOOD)
+		goto reset_count;
+	ret = regmap_read(regmap, MAX77693_CHG_REG_CHG_DETAILS_01, &details);
+	if (ret)
+		goto reset_count;
+	ret = regmap_read(regmap, MAX77693_CHG_REG_CHG_CNFG_00, &mode);
+	if (ret)
+		goto reset_count;
+
+	details &= CHG_DETAILS_01_CHG_MASK;
+	mode &= 0xf;
+	if (chg->recharge_pending) {
+		/* Only finish our own restart, never clear a hardware fault. */
+		if (mode != CHG_CNFG_00_BUCK_MASK ||
+		    details != MAX77693_CHARGING_OFF)
+			goto reset_count;
+		ret = regmap_update_bits(regmap, MAX77693_CHG_REG_CHG_CNFG_00,
+					 CHG_CNFG_00_CHG_MASK, CHG_CNFG_00_CHG_MASK);
+		if (ret) {
+			dev_err_ratelimited(chg->dev, "Failed to restart charging: %d\n", ret);
+			goto reset_count;
+		}
+		chg->recharge_pending = false;
+		dev_info(chg->dev, "Restarted charging after battery voltage fell\n");
+		power_supply_changed(chg->charger);
+		goto reset_count;
+	}
+
+	/* Do not restart timer expiry, thermal suspension, OTG, or charging off. */
+	if (details != MAX77693_CHARGING_DONE ||
+	    mode != (CHG_CNFG_00_CHG_MASK | CHG_CNFG_00_BUCK_MASK))
+		goto reset_count;
+
+	/* Resolve lazily: the independent fuel gauge may register after us. */
+	gauge = power_supply_get_by_reference(dev_fwnode(chg->dev), "fuel-gauge");
+	if (IS_ERR_OR_NULL(gauge))
+		goto reset_count;
+	ret = power_supply_get_property(gauge, POWER_SUPPLY_PROP_VOLTAGE_NOW, &voltage);
+	power_supply_put(gauge);
+	if (ret || voltage.intval <= 0 || voltage.intval > chg->recharge_threshold_uv)
+		goto reset_count;
+	if (++chg->recharge_count < 2)
+		goto reschedule;
+
+	/* Leave the input buck on while resetting the completed charge cycle. */
+	ret = regmap_update_bits(regmap, MAX77693_CHG_REG_CHG_CNFG_00,
+				 CHG_CNFG_00_CHG_MASK, 0);
+	if (ret) {
+		dev_err_ratelimited(chg->dev, "Failed to reset charging: %d\n", ret);
+		goto reset_count;
+	}
+	chg->recharge_pending = true;
+	chg->recharge_count = 0;
+	/* Recheck power and health before re-enabling on the next pass. */
+	delay = HZ;
+	goto reschedule;
+
+reset_count:
+	chg->recharge_count = 0;
+reschedule:
+	queue_delayed_work(system_freezable_wq, &chg->recharge_work, delay);
 }
 
 /*
@@ -748,6 +834,15 @@ static int max77693_dt_init(struct device *dev, struct max77693_charger *chg)
 		chg->charge_input_threshold_volt =
 			DEFAULT_CHARGER_INPUT_THRESHOLD_VOLT;
 
+	if (of_property_present(np, "maxim,recharge-threshold-microvolt")) {
+		if (of_property_read_u32(np, "maxim,recharge-threshold-microvolt",
+					 &chg->recharge_threshold_uv) ||
+		    chg->recharge_threshold_uv < 3650000 ||
+		    chg->recharge_threshold_uv >= chg->constant_volt ||
+		    !of_property_present(np, "fuel-gauge"))
+			return -EINVAL;
+	}
+
 	return 0;
 }
 #else /* CONFIG_OF */
@@ -808,6 +903,14 @@ static int max77693_charger_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "failed: power supply register\n");
 		ret = PTR_ERR(chg->charger);
 		goto err;
+	}
+
+	if (chg->recharge_threshold_uv) {
+		ret = devm_delayed_work_autocancel(&pdev->dev, &chg->recharge_work,
+						 max77693_recharge_work);
+		if (ret)
+			goto err;
+		queue_delayed_work(system_freezable_wq, &chg->recharge_work, 30 * HZ);
 	}
 
 	return 0;

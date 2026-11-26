@@ -93,6 +93,9 @@
 
 			charger {
 				compatible = "maxim,max77693-charger";
+				fuel-gauge = <&fuel_gauge>;
+				/* Downstream restarts below 4.30 V after two samples. */
+				maxim,recharge-threshold-microvolt = <4300000>;
 				maxim,constant-microvolt = <4350000>;
 				maxim,min-system-microvolt = <3600000>;
 				/*
@@ -176,7 +179,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		fuel-gauge@36 {
+		fuel_gauge: fuel-gauge@36 {
 			compatible = "maxim,max17048";
 			reg = <0x36>;
 			interrupt-parent = <&tlmm_pinmux>;
