@@ -83,6 +83,10 @@ struct msm_drm_private {
 	/* when we have more than one 'msm_gpu' these need to be an array: */
 	struct msm_gpu *gpu;
 
+	/* MDP4 display state drives the opt-in A320 idle-collapse policy. */
+	unsigned long gpu_active_crtcs;
+	struct work_struct gpu_display_work;
+
 	/* gpu is only set on open(), but we need this info earlier */
 	bool is_a2xx;
 	bool has_cached_coherent;
@@ -553,5 +557,6 @@ void msm_kms_shutdown(struct platform_device *pdev);
 bool msm_disp_drv_should_bind(struct device *dev, bool dpu_driver);
 
 bool msm_gpu_no_components(void);
+void msm_gpu_display_active(struct drm_device *dev, unsigned int crtc, bool active);
 
 #endif /* __MSM_DRV_H__ */
