@@ -114,6 +114,12 @@
 			};
 
 			regulators {
+				/* Keep charging enabled independently of bootloader state. */
+				CHARGER {
+					regulator-name = "CHARGER";
+					regulator-always-on;
+				};
+
 				esafeout1_reg: ESAFEOUT1 {
 					regulator-name = "ESAFEOUT1";
 				};
