@@ -1649,7 +1649,7 @@ static struct clk_branch gp0_clk = {
 
 static struct clk_rcg gp1_src = {
 	.ns_reg = 0x2d44,
-	.md_reg = 0x2d40,
+	.md_reg = 0x2d20,
 	.mn = {
 		.mnctr_en_bit = 8,
 		.mnctr_reset_bit = 7,
@@ -1700,7 +1700,7 @@ static struct clk_branch gp1_clk = {
 
 static struct clk_rcg gp2_src = {
 	.ns_reg = 0x2d64,
-	.md_reg = 0x2d60,
+	.md_reg = 0x2d40,
 	.mn = {
 		.mnctr_en_bit = 8,
 		.mnctr_reset_bit = 7,
