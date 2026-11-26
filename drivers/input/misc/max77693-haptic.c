@@ -17,6 +17,7 @@
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pwm.h>
+#include <linux/property.h>
 #include <linux/slab.h>
 #include <linux/string_choices.h>
 #include <linux/workqueue.h>
@@ -62,6 +63,7 @@ struct max77693_haptic {
 	unsigned int pwm_duty;
 	enum max77693_haptic_motor_type type;
 	enum max77693_haptic_pulse_mode mode;
+	enum max77693_haptic_pwm_divisor pwm_divisor;
 
 	struct work_struct work;
 };
@@ -115,7 +117,7 @@ static int max77693_haptic_configure(struct max77693_haptic *haptic,
 		value = ((haptic->type << MAX77693_CONFIG2_MODE) |
 			(enable << MAX77693_CONFIG2_MEN) |
 			(haptic->mode << MAX77693_CONFIG2_HTYP) |
-			MAX77693_HAPTIC_PWM_DIVISOR_128);
+			haptic->pwm_divisor);
 		config_reg = MAX77693_HAPTIC_REG_CONFIG2;
 		break;
 	case TYPE_MAX77705:
@@ -304,6 +306,7 @@ static int max77693_haptic_probe(struct platform_device *pdev)
 {
 	struct max77693_dev *max77693 = dev_get_drvdata(pdev->dev.parent);
 	struct max77693_haptic *haptic;
+	u32 divisor;
 	int error;
 
 	haptic = devm_kzalloc(&pdev->dev, sizeof(*haptic), GFP_KERNEL);
@@ -315,6 +318,32 @@ static int max77693_haptic_probe(struct platform_device *pdev)
 	haptic->type = MAX77693_HAPTIC_LRA;
 	haptic->mode = MAX77693_HAPTIC_EXTERNAL_MODE;
 	haptic->suspend_state = false;
+	haptic->pwm_divisor = MAX77693_HAPTIC_PWM_DIVISOR_128;
+
+	if (device_property_present(&pdev->dev, "maxim,pwm-divisor")) {
+		error = device_property_read_u32(&pdev->dev, "maxim,pwm-divisor",
+						 &divisor);
+		if (error)
+			return error;
+
+		switch (divisor) {
+		case 32:
+			haptic->pwm_divisor = MAX77693_HAPTIC_PWM_DIVISOR_32;
+			break;
+		case 64:
+			haptic->pwm_divisor = MAX77693_HAPTIC_PWM_DIVISOR_64;
+			break;
+		case 128:
+			haptic->pwm_divisor = MAX77693_HAPTIC_PWM_DIVISOR_128;
+			break;
+		case 256:
+			haptic->pwm_divisor = MAX77693_HAPTIC_PWM_DIVISOR_256;
+			break;
+		default:
+			return dev_err_probe(&pdev->dev, -EINVAL,
+					     "invalid PWM divisor: %u\n", divisor);
+		}
+	}
 
 	/* Variant-specific init */
 	haptic->dev_type = max77693->type;
