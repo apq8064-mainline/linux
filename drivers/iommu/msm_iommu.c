@@ -7,6 +7,7 @@
 #define pr_fmt(fmt)	KBUILD_MODNAME ": " fmt
 #include <linux/kernel.h>
 #include <linux/pm_domain.h>
+#include <linux/pm_runtime.h>
 #include <linux/init.h>
 #include <linux/platform_device.h>
 #include <linux/errno.h>
@@ -895,6 +896,18 @@ static int msm_iommu_probe(struct platform_device *pdev)
 	if (ret) {
 		pr_err("Could not register msm-smmu at %pa\n", &ioaddr);
 		return ret;
+	}
+
+	if (iommu->dev->pm_domain) {
+		/*
+		 * A runtime-PM-disabled domain member is considered active by
+		 * genpd, even with RPM_SUSPENDED as its initial status. The GPU
+		 * pins this shared domain while doing work; idle SMMU members
+		 * must not independently prevent its rail from collapsing.
+		 */
+		ret = devm_pm_runtime_enable(iommu->dev);
+		if (ret)
+			return ret;
 	}
 
 	pr_info("device mapped at %p, irq %d with %d ctx banks\n",
