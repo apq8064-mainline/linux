@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/qcom,apq8064-gfx3d-pd.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm APQ8064 GFX3D power domain
+
+maintainers:
+  - Alexandre MINETTE <contact@alex-min.fr>
+
+description: |
+  The GFX3D rail switch in MMCC powers the GPU and its two embedded SMMUs.
+  Domain transitions sequence the clocks, resets and I/O clamps. The GFS_CTL
+  register is part of MMCC rather than an independently addressed regulator.
+
+properties:
+  compatible:
+    const: qcom,apq8064-gfx3d-pd
+
+  "#power-domain-cells":
+    const: 0
+
+  qcom,mmcc:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Multimedia clock controller containing the rail-switch register.
+
+  clocks:
+    items:
+      - description: GPU core clock
+      - description: GPU AHB interface clock
+      - description: GPU AXI memory clock
+
+  clock-names:
+    items:
+      - const: core
+      - const: iface
+      - const: mem
+
+  resets:
+    items:
+      - description: GPU core reset
+      - description: GPU AHB reset
+      - description: GPU AXI reset
+
+required:
+  - compatible
+  - "#power-domain-cells"
+  - qcom,mmcc
+  - clocks
+  - clock-names
+  - resets
+
+additionalProperties: false

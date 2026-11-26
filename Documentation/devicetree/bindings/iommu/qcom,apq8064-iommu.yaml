@@ -43,6 +43,10 @@ properties:
     const: 1
     description: Each IOMMU specifier describes a single Stream ID.
 
+  power-domains:
+    maxItems: 1
+    description: Power domain shared with the bus master, for embedded instances.
+
   qcom,ncb:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: The total number of context banks in the IOMMU.
