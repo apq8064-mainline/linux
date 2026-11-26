@@ -1081,3 +1081,19 @@
  * whole datapath (CSIPHY/CSID/ISPIF/VFE register ranges) for the
  * msm8960-camss driver.
  */
+
+&gfx3d_pd {
+	status = "okay";
+};
+
+&gpu {
+	power-domains = <&gfx3d_pd>;
+};
+
+&gfx3d {
+	power-domains = <&gfx3d_pd>;
+};
+
+&gfx3d1 {
+	power-domains = <&gfx3d_pd>;
+};

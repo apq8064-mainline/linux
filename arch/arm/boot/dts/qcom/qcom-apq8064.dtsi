@@ -18,6 +18,20 @@
 	compatible = "qcom,apq8064";
 	interrupt-parent = <&intc>;
 
+	gfx3d_pd: power-controller-gfx3d {
+		compatible = "qcom,apq8064-gfx3d-pd";
+		#power-domain-cells = <0>;
+		qcom,mmcc = <&mmcc>;
+		resets = <&mmcc GFX3D_RESET>,
+			 <&mmcc GFX3D_AHB_RESET>,
+			 <&mmcc GFX3D_AXI_RESET>;
+		clock-names = "core", "iface", "mem";
+		clocks = <&mmcc GFX3D_CLK>,
+			 <&mmcc GFX3D_AHB_CLK>,
+			 <&mmcc GFX3D_AXI_CLK>;
+		status = "disabled";
+	};
+
 	vidc_pd: power-controller-vidc {
 		compatible = "qcom,apq8064-vidc-pd";
 		#power-domain-cells = <0>;
@@ -1379,6 +1393,7 @@
 			compatible = "qcom,tcsr-apq8064", "syscon";
 			reg = <0x1a400000 0x100>;
 		};
+
 
 		gpu: gpu@4300000 {
 			compatible = "qcom,adreno-320.2", "qcom,adreno";
