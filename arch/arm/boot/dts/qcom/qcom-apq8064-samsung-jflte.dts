@@ -304,6 +304,16 @@
 		power-off-delay-us = <200000>;
 	};
 
+	/* External bias circuit of the main (bottom) microphone. */
+	main_mic_bias: regulator-main-mic-bias {
+		compatible = "regulator-fixed";
+		regulator-name = "main-mic-bias";
+		gpios = <&pm8921_gpio 13 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&main_mic_bias_state>;
+	};
+
 	sound {
 		compatible = "qcom,apq8064-tabla-snd-card";
 		model = "apq8064-tabla";
@@ -312,6 +322,11 @@
 		hp-det-gpios = <&tlmm_pinmux 81 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&spk_en_state>, <&hp_det_state>;
+
+		main-mic-bias-supply = <&main_mic_bias>;
+		audio-routing =
+			"AMIC3", "Main Mic",
+			"Main Mic", "main-mic-bias";
 	};
 
 	/* CSIPHY 2.0 + CSID 2.0 + ISPIF 2.0 + VFE 3.3 datapath for both
@@ -1041,6 +1056,16 @@
 		output-low;
 	};
 
+	main_mic_bias_state: main-mic-bias-state {
+		pins = "gpio13";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <PM8921_GPIO_S4>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_HIGH>;
+		drive-push-pull;
+		bias-disable;
+		output-low;
+	};
+
 	ice4_reset_state: ice4-reset-state {
 		pins = "gpio9", "gpio36";
 		function = PMIC_GPIO_FUNC_NORMAL;
@@ -1137,9 +1162,12 @@
 };
 
 &slimbus {
-	/* Stereo host playback uses one BAM pipe per SLIM RX channel. */
-	dmas = <&slimbam 24>, <&slimbam 25>;
-	dma-names = "tx0", "tx1";
+	/*
+	 * One BAM pipe for each manager port: two for stereo playback, and
+	 * one for capture.
+	 */
+	dmas = <&slimbam 24>, <&slimbam 25>, <&slimbam 26>;
+	dma-names = "tx0", "tx1", "rx2";
 	pinctrl-names = "default";
 	pinctrl-0 = <&slimbus_default_state>;
 	status = "okay";
