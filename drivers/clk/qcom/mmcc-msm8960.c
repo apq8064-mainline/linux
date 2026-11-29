@@ -319,7 +319,7 @@ static struct clk_rcg camclk2_src = {
 
 static struct clk_branch camclk2_clk = {
 	.halt_reg = 0x01e8,
-	.halt_bit = 16,
+	.halt_bit = 31,
 	.clkr = {
 		.enable_reg = 0x0220,
 		.enable_mask = BIT(0),
