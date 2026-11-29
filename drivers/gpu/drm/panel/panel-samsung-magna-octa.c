@@ -5,7 +5,11 @@
 
 #include <linux/backlight.h>
 #include <linux/delay.h>
+#include <linux/err.h>
+#include <linux/errno.h>
 #include <linux/gpio/consumer.h>
+#include <linux/kernel.h>
+#include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <video/mipi_display.h>
@@ -14,11 +18,9 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 
-#include "panel-samsung-magna-octa-smart-dim.h"
+#include "panel-samsung-magna-octa-dimming.h"
 
 #define MAGNA_OCTA_ID3_EARLY_REVB	0x85
-#define MAGNA_OCTA_DEFAULT_ELVSS	0x2b
-#define MAGNA_OCTA_ELVSS_LSL		2
 
 enum magna_octa_revision {
 	MAGNA_OCTA_REV_UNKNOWN,
@@ -34,12 +36,10 @@ struct magna_octa {
 	struct backlight_device *backlight;
 	u16 brightness;
 	unsigned int candela;
-	u8 mtp_orig[33];
-	u8 b1_reg[6];
-	u8 b6_reg_magna[23];
-	struct SMART_DIM smart_dim;
+	u8 mtp[MAGNA_OCTA_MTP_LEN];
+	struct magna_octa_dimming dimming;
 	bool prepared;
-	bool smart_dim_ready;
+	bool dimming_ready;
 	bool sleeping;
 	bool panel_id_valid;
 	enum magna_octa_revision revision;
@@ -73,82 +73,6 @@ static const char *magna_octa_revision_name(enum magna_octa_revision revision)
 	}
 }
 
-static const int magna_octa_lux_table[] = {
-	10, 11, 12, 13, 14,
-	15, 16, 17, 19, 20,
-	21, 22, 24, 25, 27,
-	29, 30, 32, 34, 37,
-	39, 41, 44, 47, 50,
-	53, 56, 60, 64, 68,
-	72, 77, 82, 87, 93,
-	98, 105, 111, 119, 126,
-	134, 143, 152, 162, 172,
-	183, 195, 207, 220, 234,
-	249, 265, 282, 300,
-};
-
-struct magna_octa_elvss_entry {
-	unsigned int max_candela;
-	u8 level;
-};
-
-static const struct magna_octa_elvss_entry magna_octa_elvss_table[] = {
-	{ 105, 0x0f },
-	{ 111, 0x0b },
-	{ 119, 0x0a },
-	{ 126, 0x09 },
-	{ 134, 0x08 },
-	{ 143, 0x07 },
-	{ 152, 0x06 },
-	{ 172, 0x05 },
-	{ 183, 0x09 },
-	{ 195, 0x08 },
-	{ 207, 0x07 },
-	{ 220, 0x06 },
-	{ 234, 0x05 },
-	{ 249, 0x04 },
-	{ 265, 0x03 },
-	{ 282, 0x01 },
-};
-
-static const u8 magna_octa_brightness_thresholds[] = {
-	10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 23, 24, 26,
-	28, 29, 31, 32, 36, 38, 40, 43, 46, 49, 52, 55, 59, 63,
-	67, 71, 76, 81, 86, 92, 97, 104, 110, 118, 125, 133, 142,
-	149, 161, 171, 182, 194, 206, 219, 232, 248, 249, 251, 253,
-	255,
-};
-
-static unsigned int magna_octa_get_candela_index(unsigned int brightness)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(magna_octa_brightness_thresholds); i++) {
-		if (brightness <= magna_octa_brightness_thresholds[i])
-			return i;
-	}
-
-	return ARRAY_SIZE(magna_octa_lux_table) - 1;
-}
-
-static unsigned int magna_octa_get_candela(unsigned int brightness)
-{
-	return magna_octa_lux_table[magna_octa_get_candela_index(brightness)];
-}
-
-static u8 magna_octa_get_elvss_value(unsigned int candela)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(magna_octa_elvss_table); i++) {
-		if (candela <= magna_octa_elvss_table[i].max_candela)
-			return MAGNA_OCTA_DEFAULT_ELVSS +
-			       (magna_octa_elvss_table[i].level << MAGNA_OCTA_ELVSS_LSL);
-	}
-
-	return MAGNA_OCTA_DEFAULT_ELVSS;
-}
-
 static const u8 magna_test_key_on1[] = {
 	0xF0, 0x5A, 0x5A,
 };
@@ -180,80 +104,8 @@ static const u8 magna_manual_bootsing[] = {
 
 static const u8 magna_soft_reset[] = { 0x01 };
 
-struct magna_octa_aor_entry {
-	unsigned int min_candela;
-	u8 value[5];
-};
-
-static const struct magna_octa_aor_entry magna_octa_aor_table[] = {
-	{ 183, { 0xB2, 0x00, 0x00, 0x00, 0x08 } },
-	{ 111, { 0xB2, 0x00, 0x00, 0x03, 0x06 } },
-	{ 105, { 0xB2, 0x00, 0x00, 0x00, 0x20 } },
-	{ 98, { 0xB2, 0x00, 0x00, 0x00, 0xA5 } },
-	{ 93, { 0xB2, 0x00, 0x00, 0x01, 0x03 } },
-	{ 87, { 0xB2, 0x00, 0x00, 0x01, 0x72 } },
-	{ 82, { 0xB2, 0x00, 0x00, 0x01, 0xCC } },
-	{ 77, { 0xB2, 0x00, 0x00, 0x02, 0x27 } },
-	{ 72, { 0xB2, 0x00, 0x00, 0x02, 0x83 } },
-	{ 68, { 0xB2, 0x00, 0x00, 0x02, 0xCE } },
-	{ 64, { 0xB2, 0x00, 0x00, 0x03, 0x1B } },
-	{ 60, { 0xB2, 0x00, 0x00, 0x03, 0x69 } },
-	{ 56, { 0xB2, 0x00, 0x00, 0x03, 0xAE } },
-	{ 53, { 0xB2, 0x00, 0x00, 0x03, 0xE2 } },
-	{ 50, { 0xB2, 0x00, 0x00, 0x04, 0x16 } },
-	{ 47, { 0xB2, 0x00, 0x00, 0x04, 0x4E } },
-	{ 44, { 0xB2, 0x00, 0x00, 0x04, 0x86 } },
-	{ 41, { 0xB2, 0x00, 0x00, 0x04, 0xBF } },
-	{ 39, { 0xB2, 0x00, 0x00, 0x04, 0xE3 } },
-	{ 37, { 0xB2, 0x00, 0x00, 0x05, 0x06 } },
-	{ 34, { 0xB2, 0x00, 0x00, 0x05, 0x3B } },
-	{ 32, { 0xB2, 0x00, 0x00, 0x05, 0x5E } },
-	{ 30, { 0xB2, 0x00, 0x00, 0x05, 0x82 } },
-	{ 29, { 0xB2, 0x00, 0x00, 0x05, 0x92 } },
-	{ 27, { 0xB2, 0x00, 0x00, 0x05, 0xB3 } },
-	{ 25, { 0xB2, 0x00, 0x00, 0x05, 0xD4 } },
-	{ 24, { 0xB2, 0x00, 0x00, 0x05, 0xE5 } },
-	{ 22, { 0xB2, 0x00, 0x00, 0x06, 0x06 } },
-	{ 21, { 0xB2, 0x00, 0x00, 0x06, 0x16 } },
-	{ 20, { 0xB2, 0x00, 0x00, 0x06, 0x27 } },
-	{ 19, { 0xB2, 0x00, 0x00, 0x06, 0x38 } },
-	{ 17, { 0xB2, 0x00, 0x00, 0x06, 0x5B } },
-	{ 16, { 0xB2, 0x00, 0x00, 0x06, 0x6C } },
-	{ 15, { 0xB2, 0x00, 0x00, 0x06, 0x7D } },
-	{ 14, { 0xB2, 0x00, 0x00, 0x06, 0x8F } },
-	{ 13, { 0xB2, 0x00, 0x00, 0x06, 0xA0 } },
-	{ 12, { 0xB2, 0x00, 0x00, 0x06, 0xB2 } },
-	{ 11, { 0xB2, 0x00, 0x00, 0x06, 0xC3 } },
-	{ 0, { 0xB2, 0x00, 0x00, 0x06, 0xD5 } },
-};
-
-static const u8 *magna_octa_get_aor_value(unsigned int candela)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(magna_octa_aor_table); i++) {
-		if (candela >= magna_octa_aor_table[i].min_candela)
-			return magna_octa_aor_table[i].value;
-	}
-
-	return magna_octa_aor_table[ARRAY_SIZE(magna_octa_aor_table) - 1].value;
-}
-
 static const u8 magna_gamma_update[] = {
 	0xF7, 0x01,
-};
-
-static const u8 magna_brightness_gamma[] = {
-	0xCA,
-	0x01, 0x00, 0x01, 0x00,
-	0x01, 0x00, 0x80, 0x80,
-	0x80, 0x80, 0x80, 0x80,
-	0x80, 0x80, 0x80, 0x80,
-	0x80, 0x80, 0x80, 0x80,
-	0x80, 0x80, 0x80, 0x80,
-	0x80, 0x80, 0x80, 0x80,
-	0x80, 0x80, 0x00, 0x00,
-	0x00,
 };
 
 static int magna_octa_read_panel_id(struct magna_octa *ctx, u8 *id1, u8 *id2,
@@ -362,81 +214,54 @@ static int magna_octa_read_magna_mtp(struct magna_octa *ctx)
 	if (ret < 0)
 		return ret;
 
-	ret = magna_octa_read_reg_chunked(ctx, 0xC8, 0, ctx->mtp_orig,
-					  sizeof(ctx->mtp_orig));
-	if (ret < 0)
-		return ret;
-
-	ret = magna_octa_read_reg_chunked(ctx, 0xB1, 9, ctx->b1_reg,
-					  sizeof(ctx->b1_reg));
-	if (ret < 0)
-		return ret;
-
-	ret = magna_octa_read_reg_chunked(ctx, 0xB6, 3, ctx->b6_reg_magna,
-					  sizeof(ctx->b6_reg_magna));
+	ret = magna_octa_read_reg_chunked(ctx, 0xC8, 0, ctx->mtp,
+					  sizeof(ctx->mtp));
 	if (ret < 0)
 		return ret;
 
 	return 0;
 }
 
-static int magna_octa_smart_dim_load_magna(struct magna_octa *ctx)
-{
-	struct SMART_DIM *smart_dim = &ctx->smart_dim;
-	int ret;
-
-	memset(smart_dim, 0, sizeof(*smart_dim));
-
-	memcpy(&smart_dim->MTP_ORIGN, ctx->mtp_orig, sizeof(ctx->mtp_orig));
-	memcpy(smart_dim->hbm_reg.b1_reg, ctx->b1_reg,
-	       sizeof(smart_dim->hbm_reg.b1_reg));
-	memcpy(smart_dim->hbm_reg.b6_reg_magna, ctx->b6_reg_magna,
-	       sizeof(smart_dim->hbm_reg.b6_reg_magna));
-
-	smart_dim->lux_table_max = ARRAY_SIZE(magna_octa_lux_table);
-	smart_dim->plux_table = (int *)magna_octa_lux_table;
-	smart_dim->brightness_level = ctx->candela;
-	smart_dim->ldi_revision = ctx->panel_id;
-
-	ret = smart_dimming_init(smart_dim);
-	if (ret < 0) {
-		ctx->smart_dim_ready = false;
-		return ret;
-	}
-
-	ctx->smart_dim_ready = true;
-
-	return 0;
-}
-
-static int magna_octa_prepare_revf_smart_dim(struct magna_octa *ctx)
+static int magna_octa_prepare_revf_dimming(struct magna_octa *ctx)
 {
 	int ret;
 
 	if (ctx->revision != MAGNA_OCTA_REV_DEFAULT_REVF)
 		return 0;
 
-	if (ctx->smart_dim_ready)
+	if (ctx->dimming_ready)
 		return 0;
 
 	ret = magna_octa_read_magna_mtp(ctx);
 	if (ret < 0)
 		return ret;
 
-	return magna_octa_smart_dim_load_magna(ctx);
+	ret = magna_octa_dimming_init(&ctx->dimming,
+				      MAGNA_OCTA_CONTROLLER_MAGNA,
+				      ctx->panel_id & 0xff, ctx->mtp);
+	if (ret < 0)
+		return dev_err_probe(&ctx->dsi->dev, ret,
+				     "failed to set up dimming\n");
+
+	ctx->dimming_ready = true;
+
+	return 0;
 }
 
 static int magna_octa_write_revf_brightness(struct magna_octa *ctx)
 {
 	struct mipi_dsi_device *dsi = ctx->dsi;
-	const u8 *aor;
-	u8 elvss[] = { 0xB6, 0x00 };
-	u8 gamma[GAMMA_SET_MAX + 1] = { 0xCA };
+	u8 aor[MAGNA_OCTA_DIMMING_CMD_MAX];
+	u8 elvss[MAGNA_OCTA_DIMMING_CMD_MAX];
+	u8 gamma[MAGNA_OCTA_GAMMA_LEN + 1] = { 0xCA };
 	u8 ctrl = ctx->brightness >= 128 ? 0xA0 : 0x00;
+	size_t aor_len, elvss_len;
 	int ret;
 
-	aor = magna_octa_get_aor_value(ctx->candela);
-	elvss[1] = magna_octa_get_elvss_value(ctx->candela);
+	aor_len = magna_octa_dimming_aor_cmd(&ctx->dimming, ctx->candela, aor);
+	elvss_len = magna_octa_dimming_elvss_cmd(&ctx->dimming, ctx->candela,
+						 elvss);
+	magna_octa_dimming_gamma(&ctx->dimming, ctx->candela, &gamma[1]);
 
 	ret = magna_octa_write_buffer(ctx, magna_test_key_on1,
 				      sizeof(magna_test_key_on1),
@@ -454,24 +279,16 @@ static int magna_octa_write_revf_brightness(struct magna_octa *ctx)
 	if (ret < 0)
 		return ret;
 
-	ret = magna_octa_write_buffer(ctx, aor, 5, "AOR value");
+	ret = magna_octa_write_buffer(ctx, aor, aor_len, "AOR value");
 	if (ret < 0)
 		return ret;
 
-	ret = magna_octa_write_buffer(ctx, elvss, sizeof(elvss), "ELVSS value");
+	ret = magna_octa_write_buffer(ctx, elvss, elvss_len, "ELVSS value");
 	if (ret < 0)
 		return ret;
 
-	if (ctx->smart_dim_ready) {
-		ctx->smart_dim.brightness_level = ctx->candela;
-		generate_gamma(&ctx->smart_dim, &gamma[1], GAMMA_SET_MAX);
-		ret = magna_octa_write_buffer(ctx, gamma, sizeof(gamma),
-					      "generated gamma");
-	} else {
-		ret = magna_octa_write_buffer(ctx, magna_brightness_gamma,
-					      sizeof(magna_brightness_gamma),
-					      "default gamma");
-	}
+	ret = magna_octa_write_buffer(ctx, gamma, sizeof(gamma),
+				      "generated gamma");
 	if (ret < 0)
 		return ret;
 
@@ -526,7 +343,7 @@ static int magna_octa_bl_update_status(struct backlight_device *bl)
 	struct magna_octa *ctx = bl_get_data(bl);
 
 	ctx->brightness = backlight_get_brightness(bl);
-	ctx->candela = magna_octa_get_candela(ctx->brightness);
+	ctx->candela = magna_octa_dimming_candela(ctx->brightness);
 
 	return magna_octa_push_brightness(ctx);
 }
@@ -589,7 +406,7 @@ static int magna_octa_prepare(struct drm_panel *panel)
 		ctx->panel_id_valid = true;
 	}
 
-	ret = magna_octa_prepare_revf_smart_dim(ctx);
+	ret = magna_octa_prepare_revf_dimming(ctx);
 	if (ret < 0)
 		return ret;
 
@@ -710,7 +527,7 @@ static int magna_octa_probe(struct mipi_dsi_device *dsi)
 		return PTR_ERR(ctx);
 
 	ctx->brightness = 255;
-	ctx->candela = magna_octa_get_candela(ctx->brightness);
+	ctx->candela = magna_octa_dimming_candela(ctx->brightness);
 	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
