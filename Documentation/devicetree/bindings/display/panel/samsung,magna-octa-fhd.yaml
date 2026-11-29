@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/samsung,magna-octa-fhd.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung full HD OCTA DSI panel of the Galaxy S4
+
+maintainers:
+  - Alexandre MINETTE <contact@alex-min.fr>
+
+description:
+  The panel is built with a display controller from one of two makers, Magna or
+  Samsung LSI. They take different commands to set the brightness. Boards route
+  a pin from the panel which tells them apart.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: samsung,magna-octa-fhd
+
+  reg:
+    maxItems: 1
+
+  reset-gpios: true
+
+  samsung,controller-id-gpios:
+    maxItems: 1
+    description:
+      Input which is asserted for a Samsung LSI display controller and
+      deasserted for a Magna one. Without it, a Magna controller is assumed.
+
+  port: true
+
+required:
+  - compatible
+  - reg
+  - port
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "samsung,magna-octa-fhd";
+            reg = <0>;
+
+            samsung,controller-id-gpios = <&pmic_gpio 5 GPIO_ACTIVE_HIGH>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&dsi0_out>;
+                };
+            };
+        };
+    };
+...
