@@ -233,6 +233,7 @@
 #define VFE_MODULE_CFG_LINEARIZATION			BIT(0)
 #define VFE_MODULE_CFG_DEMUX				BIT(2)
 #define VFE_MODULE_CFG_DEMOSAIC				BIT(4)
+#define VFE_MODULE_CFG_COLOR_CORRECTION		BIT(14)
 #define VFE_MODULE_CFG_GAMMA				BIT(15)
 #define VFE_MODULE_CFG_RGB_TO_YCBCR			BIT(18)
 /*
@@ -294,6 +295,23 @@
 #define VFE_DEMUX_ODD_CFG_GRBG				0x9c
 
 #define VFE_DEMOSAIC_CFG				0x298
+
+/*
+ * Colour correction: nine 12-bit coefficients, three offsets and the
+ * coefficient format, 0 for 7 fractional bits. Rows, columns and offsets are
+ * in the order green, blue, red.
+ */
+#define VFE_COLOR_CORRECT(n)				(0x388 + 4 * (n))
+#define VFE_COLOR_CORRECT_COEFS				9
+#define VFE_COLOR_CORRECT_WORDS				13
+#define VFE_COLOR_CORRECT_COEF_MASK			0xfff
+
+/*
+ * TEMPORARY, DO NOT UPSTREAM: fixed colour settings for one lighting
+ * condition. White balance gains of 1.29 for red (low field) and 1.70 for
+ * blue (high field), measured on a white surface under indoor light.
+ */
+#define TEMP_FRONT_WB_GAIN_RB				0x00da00a5
 
 /*
  * RGB to YCbCr, with 8 fractional bits:
@@ -487,8 +505,8 @@ static const struct v4l2_pix_format front_pix_fmt = {
 };
 
 /*
- * Processed by the VFE: sRGB gamma, then a BT.601 full range matrix. No white
- * balance or colour correction is applied yet.
+ * Processed by the VFE: sRGB gamma, then a BT.601 full range matrix. White
+ * balance and colour correction are temporary fixed values.
  */
 static const struct v4l2_pix_format front_nv12_pix_fmt = {
 	.width = FRONT_WIDTH,
@@ -849,8 +867,34 @@ static void camss_vfe_load_gamma(struct camss *cam)
 }
 
 /*
+ * TEMPORARY, DO NOT UPSTREAM: one colour matrix from the vendor's proprietary
+ * S5K6B2YX preview tuning library. Userspace should provide the matrix, and
+ * these values must not be redistributed.
+ */
+static const s16 temp_front_colour_matrix[VFE_COLOR_CORRECT_COEFS] = {
+	/* from G,  B,    R */
+	181,	-10,	-43,	/* G out */
+	-115,	232,	11,	/* B out */
+	-133,	23,	238,	/* R out */
+};
+
+static void camss_vfe_load_temp_colour_matrix(struct camss *cam)
+{
+	unsigned int i;
+
+	for (i = 0; i < VFE_COLOR_CORRECT_WORDS; i++) {
+		u32 value = 0;
+
+		if (i < VFE_COLOR_CORRECT_COEFS)
+			value = temp_front_colour_matrix[i] &
+				VFE_COLOR_CORRECT_COEF_MASK;
+		writel(value, cam->vfe + VFE_COLOR_CORRECT(i));
+	}
+}
+
+/*
  * Pixel pipeline for the front camera: CAMIF, linearization, demux, demosaic,
- * gamma, colour conversion and 4:2:0 subsampling, written as NV12 by WM0 (Y)
+ * colour correction, gamma, colour conversion and 4:2:0 subsampling, written as NV12 by WM0 (Y)
  * and WM1 (CbCr).
  * The demosaic coefficient registers are left at their reset value of zero.
  */
@@ -895,12 +939,13 @@ static void camss_vfe_config_pix(struct camss *cam)
 	writel(VFE_CORE_CFG_PATTERN_GRBG, b + VFE_CORE_CFG);
 	writel(VFE_MODULE_CFG_LINEARIZATION |
 	       VFE_MODULE_CFG_DEMUX | VFE_MODULE_CFG_DEMOSAIC |
+	       VFE_MODULE_CFG_COLOR_CORRECTION |
 	       VFE_MODULE_CFG_GAMMA | VFE_MODULE_CFG_RGB_TO_YCBCR |
 	       VFE_MODULE_CFG_CHROMA_420,
 	       b + VFE_MODULE_CFG);
 
 	writel(VFE_DEMUX_CFG_PERIOD_BAYER, b + VFE_DEMUX_CFG);
-	writel(VFE_DEMUX_GAIN_UNITY, b + VFE_DEMUX_GAIN_RB);
+	writel(TEMP_FRONT_WB_GAIN_RB, b + VFE_DEMUX_GAIN_RB);
 	writel(VFE_DEMUX_GAIN_UNITY, b + VFE_DEMUX_GAIN_G);
 	writel(VFE_DEMUX_EVEN_CFG_GRBG, b + VFE_DEMUX_EVEN_CFG);
 	writel(VFE_DEMUX_ODD_CFG_GRBG, b + VFE_DEMUX_ODD_CFG);
@@ -937,6 +982,7 @@ static void camss_vfe_config_pix(struct camss *cam)
 
 	camss_vfe_load_black_level(cam);
 	camss_vfe_load_gamma(cam);
+	camss_vfe_load_temp_colour_matrix(cam);
 
 	/* Line based writers have to load their sizes before CAMIF starts. */
 	writel(VFE_BUS_CMD_RELOAD_WM(0) | VFE_BUS_CMD_RELOAD_WM(1),
