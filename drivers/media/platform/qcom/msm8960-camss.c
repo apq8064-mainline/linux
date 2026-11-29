@@ -29,6 +29,7 @@
 #include <media/videobuf2-dma-contig.h>
 #include <media/videobuf2-v4l2.h>
 #include <linux/of_graph.h>
+#include <linux/jiffies.h>
 
 #define CSID_RESET_RETRIES	1000
 #define CAMSS_RESET_RETRIES	5000
@@ -66,6 +67,7 @@
 #define VFE_IRQ_COMPOSITE_MASK				0x34
 #define VFE_BUS_CFG					0x3c
 #define VFE_BUS_IO_FORMAT				0x40
+#define VFE_RAW_IO_FORMAT				0x6f8
 #define VFE_BUS_OUTPUT_CFG				0x44
 #define VFE_BUS_OUTPUT_CFG_1				0x48
 #define VFE_WM2_IMAGE_SIZE				0x8c
@@ -208,6 +210,17 @@ static struct camss_buffer *to_camss_buffer(struct vb2_v4l2_buffer *vbuf)
 	return container_of(vbuf, struct camss_buffer, vb);
 }
 
+#define FRONT_WIDTH 1936
+#define FRONT_HEIGHT 1090
+/* The RDI writer pads RAW10 rows to 64-bit words, not 128-bit beats. */
+#define FRONT_STRIDE ALIGN(DIV_ROUND_UP(FRONT_WIDTH * 10, 8), 8)
+#define FRONT_FRAME_SIZE (FRONT_STRIDE * FRONT_HEIGHT)
+
+struct camss_connection {
+	struct v4l2_async_connection asc;
+	unsigned int input;
+};
+
 struct camss {
 	struct device *dev;
 	void __iomem *csiphy;
@@ -223,6 +236,9 @@ struct camss {
 	struct vb2_queue vbq;
 	struct v4l2_async_notifier notifier;
 	struct v4l2_subdev *sensor;
+	struct v4l2_subdev *sensors[2];
+	unsigned int input;
+	void __iomem *csi_base;
 	struct media_device mdev;
 	struct media_pad vpad;
 
@@ -247,6 +263,30 @@ struct camss {
 #define SLOT_PONG					1
 
 static int camss_framelock(void *arg);
+
+static unsigned int camss_frame_size(struct camss *cam)
+{
+	return cam->input ? FRONT_FRAME_SIZE : M10MO_FRAME_SIZE;
+}
+
+static int camss_select_csi(struct camss *cam)
+{
+	struct clk *rdi = NULL, *csi = NULL;
+	int i;
+
+	for (i = 0; i < cam->nclks; i++) {
+		if (!strcmp(cam->clks[i].id, "csi_rdi"))
+			rdi = cam->clks[i].clk;
+		if (!strcmp(cam->clks[i].id, cam->input ? "csi1" : "csi0"))
+			csi = cam->clks[i].clk;
+	}
+	if (!rdi || !csi)
+		return -ENODEV;
+	/* The VFE/ISPIF is shared: route only the selected CSI to RDI0. */
+	cam->csid = cam->csi_base + (cam->input ? 0x400 : 0);
+	cam->csiphy = cam->csi_base + (cam->input ? 0x1000 : 0xc00);
+	return clk_set_parent(rdi, csi);
+}
 
 static void camss_release_rdi_resets(struct camss *cam)
 {
@@ -286,12 +326,13 @@ static void camss_csiphy_config(struct camss *cam)
 	writel(1, b + CSIPHY_GLBL_T_INIT);
 	writel(1, b + CSIPHY_T_WAKEUP);
 
-	writel(CSIPHY_POWER_ALL_LANES, b + CSIPHY_GLBL_PWR_CFG);
+	writel(cam->input ? 0x7 : CSIPHY_POWER_ALL_LANES,
+	       b + CSIPHY_GLBL_PWR_CFG);
 	writel(CSIPHY_LNCK_CFG2_VALUE, b + CSIPHY_LNCK_CFG2);
 	writel(CSIPHY_SETTLE_CNT, b + CSIPHY_LNCK_CFG3);
 	writel(CSIPHY_IRQ_MASK0_VALUE, b + CSIPHY_IRQ_MASK0);
 	writel(CSIPHY_IRQ_CLEAR0_VALUE, b + CSIPHY_IRQ_CLEAR0);
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < (cam->input ? 1 : 4); i++) {
 		writel(CSIPHY_LANE_CFG2_DEFAULT, b + CSIPHY_LNn_CFG2 + CSIPHY_LANE_STRIDE * i);
 		writel(CSIPHY_SETTLE_CNT, b + CSIPHY_LNn_CFG3 + CSIPHY_LANE_STRIDE * i);
 		writel(CSIPHY_DATA_IRQ_MASK, b + CSIPHY_IRQ_MASK + CSIPHY_IRQ_STRIDE * i);
@@ -314,9 +355,19 @@ static void camss_csid_config(struct camss *cam)
 	}
 	writel(CSID_RST_DONE_BIT, b + CSID_IRQ_CLEAR);
 
-	val = CSID_CORE_CTRL0_DEFAULT;
+	val = cam->input ? (0xe4 << 2) | (0xf << 10) : CSID_CORE_CTRL0_DEFAULT;
 	writel(val, b + CSID_CORE_CTRL0);
 
+	if (cam->input) {
+		/* VC0, CID0: RAW10, decoded to 10 bits (downstream CSI_DECODE_10BIT). */
+		writel(0x2b, b + CSID_CID_LUT_VC0);
+		writel(0, b + CSID_CID_LUT_VC0 + CSID_REG_STRIDE);
+		for (i = 0; i < 16; i++)
+			writel(i ? 0 : 0x23, b + CSID_CID_n_CFG + i * CSID_REG_STRIDE);
+		writel(CSID_IRQ_ENABLE_MASK, b + CSID_IRQ_MASK);
+		writel(CSID_IRQ_ENABLE_MASK, b + CSID_IRQ_CLEAR);
+		return;
+	}
 	writel(CSID_CID_LUT_DEFAULT, b + CSID_CID_LUT_VC0);
 	writel(CSID_CID_LUT_EXT_DEFAULT, b + CSID_CID_LUT_VC0 + CSID_REG_STRIDE);
 	writel(CSID_CID_CFG_DEFAULT, b + CSID_CID_n_CFG);
@@ -341,10 +392,10 @@ static void camss_ispif_config(struct camss *cam)
 	}
 	writel(ISPIF_RESET_DONE, b + ISPIF_IRQ_CLEAR);
 
-	writel(0, b + ISPIF_INPUT_SEL);
+	writel(cam->input ? BIT(4) : 0, b + ISPIF_INPUT_SEL);
 	writel(1, b + ISPIF_RDI0_CID_MASK);
-	writel(ISPIF_RDI1_CID_MASK_VALUE, b + ISPIF_RDI1_CID_MASK);
-	writel(ISPIF_RDI2_CID_MASK_VALUE, b + ISPIF_RDI2_CID_MASK);
+	writel(cam->input ? 0 : ISPIF_RDI1_CID_MASK_VALUE, b + ISPIF_RDI1_CID_MASK);
+	writel(cam->input ? 0 : ISPIF_RDI2_CID_MASK_VALUE, b + ISPIF_RDI2_CID_MASK);
 
 	writel(ISPIF_RESET_DONE, b + ISPIF_IRQ_CLEAR);
 	writel(ISPIF_RST_CMD_VALUE, b + ISPIF_RST_CMD);
@@ -361,8 +412,8 @@ static void camss_ispif_config(struct camss *cam)
 	writel(ISPIF_IRQ_STATUS_2_MASK, b + ISPIF_IRQ_MASK_2);
 	writel(ISPIF_IRQ_STATUS_2_MASK, b + ISPIF_IRQ_CLEAR_2);
 
-	writel(ISPIF_INTF_CMD_VALUE, b + ISPIF_INTF_CMD);
-	writel(ISPIF_INTF_CMD_1_VALUE, b + ISPIF_INTF_CMD_1);
+	writel(cam->input ? 0xfffffdff : ISPIF_INTF_CMD_VALUE, b + ISPIF_INTF_CMD);
+	writel(cam->input ? 0xffffffff : ISPIF_INTF_CMD_1_VALUE, b + ISPIF_INTF_CMD_1);
 }
 
 static void camss_vfe_program_buffers(struct camss *cam, int slot,
@@ -372,10 +423,12 @@ static void camss_vfe_program_buffers(struct camss *cam, int slot,
 
 	if (slot == SLOT_PING) {
 		writel(dma, b + VFE_WM2_PING);
-		writel(dma + M10MO_UV_OFFSET, b + VFE_WM3_PING);
+		if (!cam->input)
+			writel(dma + M10MO_UV_OFFSET, b + VFE_WM3_PING);
 	} else {
 		writel(dma, b + VFE_WM2_PONG);
-		writel(dma + M10MO_UV_OFFSET, b + VFE_WM3_PONG);
+		if (!cam->input)
+			writel(dma + M10MO_UV_OFFSET, b + VFE_WM3_PONG);
 	}
 }
 
@@ -436,6 +489,23 @@ static int camss_vfe_config(struct camss *cam)
 	writel(VFE_WM4_IMAGE_SIZE_VALUE, b + VFE_WM4_IMAGE_SIZE);
 	writel(VFE_WM4_BUFFER_CFG_DEFAULT, b + VFE_WM4_BUFFER_CFG);
 
+	if (cam->input) {
+		/* One RDI0 stream, CID0, using WM2 only. */
+		writel(0, b + VFE_WM3_CFG);
+		writel(0, b + VFE_WM4_CFG);
+		writel(0, b + VFE_RDI1_CFG);
+		writel(BIT(2), b + VFE_RDI0_CFG);
+		/* RDI0 -> WM2; the rear profile uses the same writer. */
+		writel(0x000000e1, b + VFE_BUS_OUTPUT_CFG);
+		writel(0, b + VFE_IRQ_COMPOSITE_MASK);
+		writel((DIV_ROUND_UP(FRONT_WIDTH * 10, 128) - 1) << 16 |
+		       (FRONT_HEIGHT - 1), b + VFE_WM2_IMAGE_SIZE);
+		writel((FRONT_STRIDE / 8) << 16 | (FRONT_HEIGHT - 1) << 4 | 3,
+		       b + VFE_WM2_BUFFER_CFG);
+		/* VFE 3.3 BUS_IO_FORMAT_CFG lives at 0x6f8 (downstream). */
+		writel(0, b + VFE_RAW_IO_FORMAT);
+	}
+
 	writel(VFE_CAMIF_COMMAND_VALUE, b + VFE_CAMIF_COMMAND);
 	writel(VFE_AXI_CFG_DEFAULT, b + VFE_AXI_CFG);
 	writel(VFE_PIXEL_IF_CFG_DEFAULT, b + VFE_PIXEL_IF_CFG);
@@ -451,18 +521,22 @@ static int camss_queue_setup(struct vb2_queue *q,
 			     unsigned int sizes[],
 			     struct device *alloc_devs[])
 {
+	struct camss *cam = vb2_get_drv_priv(q);
+
 	if (*num_planes)
-		return sizes[0] < M10MO_FRAME_SIZE ? -EINVAL : 0;
+		return *num_planes != 1 || sizes[0] < camss_frame_size(cam) ? -EINVAL : 0;
 	*num_planes = 1;
-	sizes[0] = M10MO_FRAME_SIZE;
+	sizes[0] = camss_frame_size(cam);
 	return 0;
 }
 
 static int camss_buf_prepare(struct vb2_buffer *vb)
 {
-	if (vb2_plane_size(vb, 0) < M10MO_FRAME_SIZE)
+	struct camss *cam = vb2_get_drv_priv(vb->vb2_queue);
+
+	if (vb2_plane_size(vb, 0) < camss_frame_size(cam))
 		return -EINVAL;
-	vb2_set_plane_payload(vb, 0, M10MO_FRAME_SIZE);
+	vb2_set_plane_payload(vb, 0, camss_frame_size(cam));
 	return 0;
 }
 
@@ -500,6 +574,14 @@ static int camss_start_streaming(struct vb2_queue *q, unsigned int count)
 	struct camss_buffer *buf;
 	unsigned long flags;
 	int ret = 0, i;
+
+	if (!cam->sensor) {
+		ret = -ENODEV;
+		goto err_return;
+	}
+	ret = camss_select_csi(cam);
+	if (ret)
+		goto err_return;
 
 	spin_lock_irqsave(&cam->buf_lock, flags);
 	for (i = 0; i < 2; i++) {
@@ -579,6 +661,7 @@ static const struct vb2_ops camss_vb2_ops = {
 static int camss_framelock(void *arg)
 {
 	struct camss *cam = arg;
+	unsigned long next_status = jiffies + HZ;
 
 	while (!kthread_should_stop()) {
 		u32 s0 = readl(cam->vfe + VFE_IRQ_STATUS_0);
@@ -635,6 +718,14 @@ static int camss_framelock(void *arg)
 			}
 			continue;
 		}
+		if (cam->input && time_after(jiffies, next_status)) {
+			dev_info(cam->dev, "front: seq=%u csid=%08x ispif=%08x vfe=%08x/%08x pp=%08x\n",
+				 cam->sequence, readl(cam->csid + CSID_IRQ_STATUS),
+				 readl(cam->ispif + ISPIF_IRQ_STATUS), s0,
+				 readl(cam->vfe + VFE_IRQ_STATUS_1),
+				 readl(cam->vfe + VFE_BUS_PING_PONG_STATUS));
+			next_status = jiffies + HZ;
+		}
 		usleep_range(CAMSS_POLL_MIN_US, CAMSS_POLL_MAX_US);
 	}
 	return 0;
@@ -663,56 +754,150 @@ static const struct v4l2_pix_format m10mo_pix_fmt = {
 	.colorspace = V4L2_COLORSPACE_SRGB,
 };
 
+static const struct v4l2_pix_format front_pix_fmt = {
+	.width = FRONT_WIDTH,
+	.height = FRONT_HEIGHT,
+	.pixelformat = V4L2_PIX_FMT_SGRBG10P,
+	.field = V4L2_FIELD_NONE,
+	.bytesperline = FRONT_STRIDE,
+	.sizeimage = FRONT_FRAME_SIZE,
+	.colorspace = V4L2_COLORSPACE_RAW,
+	.quantization = V4L2_QUANTIZATION_FULL_RANGE,
+	.xfer_func = V4L2_XFER_FUNC_NONE,
+};
+
+static const struct v4l2_pix_format *camss_pix_format(struct file *file)
+{
+	struct camss *cam = video_drvdata(file);
+
+	return cam->input ? &front_pix_fmt : &m10mo_pix_fmt;
+}
+
+static const struct v4l2_pix_format *camss_format_by_fourcc(u32 fourcc)
+{
+	switch (fourcc) {
+	case V4L2_PIX_FMT_NV21:
+		return &m10mo_pix_fmt;
+	case V4L2_PIX_FMT_SGRBG10P:
+		return &front_pix_fmt;
+	default:
+		return NULL;
+	}
+}
+
+static int camss_link_setup(struct media_entity *entity,
+			    const struct media_pad *local,
+			    const struct media_pad *remote, u32 flags)
+{
+	struct video_device *vdev = container_of(entity, struct video_device, entity);
+	struct camss *cam = video_get_drvdata(vdev);
+	unsigned int input;
+	int ret = 0;
+
+	mutex_lock(&cam->lock);
+	if (vb2_is_busy(&cam->vbq)) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+	for (input = 0; input < ARRAY_SIZE(cam->sensors); input++)
+		if (cam->sensors[input] && &cam->sensors[input]->entity == remote->entity)
+			break;
+	if (input == ARRAY_SIZE(cam->sensors)) {
+		ret = -EINVAL;
+		goto unlock;
+	}
+	if (flags & MEDIA_LNK_FL_ENABLED) {
+		if (cam->sensor && cam->sensor != cam->sensors[input]) {
+			ret = -EBUSY;
+			goto unlock;
+		}
+		cam->input = input;
+		cam->sensor = cam->sensors[input];
+		cam->sequence = 0;
+	} else if (cam->sensor == cam->sensors[input]) {
+		cam->sensor = NULL;
+	}
+unlock:
+	mutex_unlock(&cam->lock);
+	return ret;
+}
+
+static const struct media_entity_operations camss_entity_ops = {
+	.link_setup = camss_link_setup,
+};
+
 static int camss_vidioc_enum_fmt(struct file *file, void *priv,
 				 struct v4l2_fmtdesc *f)
 {
-	if (f->index)
+	/* MC enumeration describes capabilities, independent of active links. */
+	switch (f->mbus_code) {
+	case 0:
+		if (f->index > 1)
+			return -EINVAL;
+		f->pixelformat = f->index ? V4L2_PIX_FMT_SGRBG10P : V4L2_PIX_FMT_NV21;
+		break;
+	case MEDIA_BUS_FMT_UYVY8_2X8:
+		if (f->index)
+			return -EINVAL;
+		f->pixelformat = V4L2_PIX_FMT_NV21;
+		break;
+	case MEDIA_BUS_FMT_SGRBG10_1X10:
+		if (f->index)
+			return -EINVAL;
+		f->pixelformat = V4L2_PIX_FMT_SGRBG10P;
+		break;
+	default:
 		return -EINVAL;
-	f->pixelformat = V4L2_PIX_FMT_NV21;
+	}
 	return 0;
 }
 
 static int camss_vidioc_g_fmt(struct file *file, void *priv,
 			      struct v4l2_format *f)
 {
-	f->fmt.pix = m10mo_pix_fmt;
+	f->fmt.pix = *camss_pix_format(file);
 	return 0;
 }
 
 static int camss_vidioc_try_fmt(struct file *file, void *priv,
 				struct v4l2_format *f)
 {
+	const struct v4l2_pix_format *fmt =
+		camss_format_by_fourcc(f->fmt.pix.pixelformat);
 
-	f->fmt.pix = m10mo_pix_fmt;
+	/* Format probing must not depend on which sensor link is enabled. */
+	f->fmt.pix = fmt ? *fmt : *camss_pix_format(file);
 	return 0;
 }
 
 static int camss_vidioc_s_fmt(struct file *file, void *priv,
 			      struct v4l2_format *f)
 {
-	return camss_vidioc_try_fmt(file, priv, f);
+	/* The enabled sensor link selects the actual capture profile. */
+	f->fmt.pix = *camss_pix_format(file);
+	return 0;
 }
 
 static int camss_vidioc_enum_framesizes(struct file *file, void *priv,
 					struct v4l2_frmsizeenum *fsize)
 {
-	if (fsize->index)
-		return -EINVAL;
-	if (fsize->pixel_format != V4L2_PIX_FMT_NV21)
+	const struct v4l2_pix_format *fmt = camss_format_by_fourcc(fsize->pixel_format);
+
+	if (fsize->index || !fmt)
 		return -EINVAL;
 	fsize->type = V4L2_FRMSIZE_TYPE_DISCRETE;
-	fsize->discrete.width = M10MO_WIDTH;
-	fsize->discrete.height = M10MO_HEIGHT;
+	fsize->discrete.width = fmt->width;
+	fsize->discrete.height = fmt->height;
 	return 0;
 }
 
 static int camss_vidioc_enum_frameintervals(struct file *file, void *priv,
 					    struct v4l2_frmivalenum *fival)
 {
-	if (fival->index)
-		return -EINVAL;
-	if (fival->pixel_format != V4L2_PIX_FMT_NV21 ||
-	    fival->width != M10MO_WIDTH || fival->height != M10MO_HEIGHT)
+	const struct v4l2_pix_format *fmt = camss_format_by_fourcc(fival->pixel_format);
+
+	if (fival->index || !fmt || fival->width != fmt->width ||
+	    fival->height != fmt->height)
 		return -EINVAL;
 	fival->type = V4L2_FRMIVAL_TYPE_DISCRETE;
 	fival->discrete.numerator = 1;
@@ -775,13 +960,18 @@ static int camss_bound(struct v4l2_async_notifier *nf,
 		       struct v4l2_async_connection *asc)
 {
 	struct camss *cam = container_of(nf, struct camss, notifier);
+	struct camss_connection *conn = container_of(asc, struct camss_connection, asc);
+	int ret;
 
-	cam->sensor = sd;
-	media_create_pad_link(&sd->entity, 0, &cam->vdev.entity, 0,
-			      MEDIA_LNK_FL_ENABLED | MEDIA_LNK_FL_IMMUTABLE);
-
-	v4l2_device_register_subdev_nodes(&cam->v4l2);
-	return 0;
+	ret = media_create_pad_link(&sd->entity, 0, &cam->vdev.entity, 0,
+				   cam->input == conn->input ? MEDIA_LNK_FL_ENABLED : 0);
+	if (ret)
+		return ret;
+	cam->sensors[conn->input] = sd;
+	if (cam->input == conn->input)
+		cam->sensor = sd;
+	dev_info(cam->dev, "input %u bound to %s\n", conn->input, sd->name);
+	return v4l2_device_register_subdev_nodes(&cam->v4l2);
 }
 
 static void camss_unbind(struct v4l2_async_notifier *nf,
@@ -789,8 +979,11 @@ static void camss_unbind(struct v4l2_async_notifier *nf,
 			 struct v4l2_async_connection *asc)
 {
 	struct camss *cam = container_of(nf, struct camss, notifier);
+	struct camss_connection *conn = container_of(asc, struct camss_connection, asc);
 
-	cam->sensor = NULL;
+	cam->sensors[conn->input] = NULL;
+	if (cam->input == conn->input)
+		cam->sensor = NULL;
 }
 
 static const struct v4l2_async_notifier_operations camss_notifier_ops = {
@@ -800,22 +993,28 @@ static const struct v4l2_async_notifier_operations camss_notifier_ops = {
 
 static int camss_parse_sensor(struct camss *cam)
 {
-	struct v4l2_async_connection *asc;
+	struct camss_connection *conn;
 	struct device_node *ep;
-
-	ep = of_graph_get_endpoint_by_regs(cam->dev->of_node, 0, 0);
-	if (!ep)
-		return -ENODEV;
+	int input = 0;
 
 	v4l2_async_nf_init(&cam->notifier, &cam->v4l2);
 	cam->notifier.ops = &camss_notifier_ops;
-	asc = v4l2_async_nf_add_fwnode_remote(&cam->notifier,
+	for_each_endpoint_of_node(cam->dev->of_node, ep) {
+		if (input >= ARRAY_SIZE(cam->sensors)) {
+			of_node_put(ep);
+			return -EINVAL;
+		}
+		conn = v4l2_async_nf_add_fwnode_remote(&cam->notifier,
 					      of_fwnode_handle(ep),
-					      struct v4l2_async_connection);
-	of_node_put(ep);
-	if (!asc)
-		return -ENOMEM;
-
+					      struct camss_connection);
+		if (IS_ERR(conn)) {
+			of_node_put(ep);
+			return PTR_ERR(conn);
+		}
+		conn->input = input++;
+	}
+	if (!input)
+		return -ENODEV;
 	return v4l2_async_nf_register(&cam->notifier);
 }
 
@@ -845,6 +1044,7 @@ static int camss_probe(struct platform_device *pdev)
 	cam->csid = devm_ioremap_resource(dev, res);
 	if (IS_ERR(cam->csid))
 		return PTR_ERR(cam->csid);
+	cam->csi_base = cam->csid;
 	cam->ispif = cam->csid + CSI_ISPIF_OFFSET;
 	cam->csiphy = cam->csid + CSI_CSIPHY_OFFSET;
 
@@ -863,7 +1063,8 @@ static int camss_probe(struct platform_device *pdev)
 	for (i = 0; i < cam->nclks; i++) {
 		const char *id = cam->clks[i].id;
 
-		if (!strcmp(id, "csiphy_timer_src") || !strcmp(id, "csi0_src")) {
+		if (!strcmp(id, "csiphy_timer_src") || !strcmp(id, "csi0_src") ||
+		    !strcmp(id, "csi1_src")) {
 			clk_set_rate(cam->clks[i].clk, CAMSS_CSI_RATE);
 		} else if (!strcmp(id, "vfe")) {
 
@@ -892,7 +1093,7 @@ static int camss_probe(struct platform_device *pdev)
 		goto err_mmcc;
 	}
 
-	cam->sink = dmam_alloc_coherent(dev, M10MO_FRAME_SIZE,
+	cam->sink = dmam_alloc_coherent(dev, max(M10MO_FRAME_SIZE, FRONT_FRAME_SIZE),
 					&cam->sink_dma, GFP_KERNEL);
 	if (!cam->sink) {
 		ret = -ENOMEM;
@@ -934,6 +1135,7 @@ static int camss_probe(struct platform_device *pdev)
 	strscpy(cam->vdev.name, "msm8960-camss", sizeof(cam->vdev.name));
 	cam->vdev.v4l2_dev = &cam->v4l2;
 	cam->vdev.queue = &cam->vbq;
+	cam->vdev.lock = &cam->lock;
 	cam->vdev.fops = &camss_fops;
 	cam->vdev.ioctl_ops = &camss_ioctl_ops;
 	cam->vdev.release = video_device_release_empty;
@@ -941,6 +1143,7 @@ static int camss_probe(struct platform_device *pdev)
 		V4L2_CAP_IO_MC;
 
 	cam->vdev.entity.function = MEDIA_ENT_F_IO_V4L;
+	cam->vdev.entity.ops = &camss_entity_ops;
 	cam->vpad.flags = MEDIA_PAD_FL_SINK;
 	ret = media_entity_pads_init(&cam->vdev.entity, 1, &cam->vpad);
 	if (ret)
