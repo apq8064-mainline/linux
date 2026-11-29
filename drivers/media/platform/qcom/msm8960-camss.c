@@ -198,8 +198,10 @@
 #define M10MO_FRAME_SIZE				(M10MO_Y_SIZE * 3 / 2)
 
 /* A set WM2 ping/pong bit identifies the active pong slot. */
-#define VFE_FRM_DONE					BIT(8)
+#define VFE_WM2_DONE					BIT(8)
+#define VFE_COMPOSITE2_DONE				BIT(23)
 #define VFE_WM2_ON_PONG					BIT(2)
+#define VFE_WM3_ON_PONG					BIT(3)
 
 struct camss_buffer {
 	struct vb2_v4l2_buffer vb;
@@ -252,7 +254,7 @@ struct camss {
 	struct task_struct *framelock;
 	bool streaming;
 	bool clks_on;
-	bool skip_first;
+	unsigned int skip_frames;
 	unsigned int sequence;
 
 	void *wm4_scratch;
@@ -432,20 +434,15 @@ static void camss_ispif_config(struct camss *cam)
 	writel(cam->input ? 0xffffffff : ISPIF_INTF_CMD_1_VALUE, b + ISPIF_INTF_CMD_1);
 }
 
-static void camss_vfe_program_buffers(struct camss *cam, int slot,
+static void camss_vfe_program_buffers(struct camss *cam, int slot, int chroma_slot,
 				      dma_addr_t dma)
 {
 	void __iomem *b = cam->vfe;
 
-	if (slot == SLOT_PING) {
-		writel(dma, b + VFE_WM2_PING);
-		if (!cam->input)
-			writel(dma + M10MO_UV_OFFSET, b + VFE_WM3_PING);
-	} else {
-		writel(dma, b + VFE_WM2_PONG);
-		if (!cam->input)
-			writel(dma + M10MO_UV_OFFSET, b + VFE_WM3_PONG);
-	}
+	writel(dma, b + (slot == SLOT_PING ? VFE_WM2_PING : VFE_WM2_PONG));
+	if (!cam->input)
+		writel(dma + M10MO_UV_OFFSET,
+		       b + (chroma_slot == SLOT_PING ? VFE_WM3_PING : VFE_WM3_PONG));
 }
 
 static int camss_vfe_config(struct camss *cam)
@@ -481,10 +478,10 @@ static int camss_vfe_config(struct camss *cam)
 
 	if (!cam->slot[SLOT_PING])
 		return -EINVAL;
-	camss_vfe_program_buffers(cam, SLOT_PING,
+	camss_vfe_program_buffers(cam, SLOT_PING, SLOT_PING,
 		vb2_dma_contig_plane_dma_addr(&cam->slot[SLOT_PING]->vb2_buf, 0));
 
-	camss_vfe_program_buffers(cam, SLOT_PONG,
+	camss_vfe_program_buffers(cam, SLOT_PONG, SLOT_PONG,
 		cam->slot[SLOT_PONG] ?
 		vb2_dma_contig_plane_dma_addr(&cam->slot[SLOT_PONG]->vb2_buf, 0) :
 		cam->sink_dma);
@@ -633,7 +630,7 @@ static int camss_start_streaming(struct vb2_queue *q, unsigned int count)
 	writel(VFE_REG_UPDATE_CMD_VALUE, cam->vfe + VFE_REG_UPDATE_CMD);
 
 	cam->streaming = true;
-	cam->skip_first = true;
+	cam->skip_frames = cam->input ? 1 : 2;
 	cam->framelock = kthread_run(camss_framelock, cam, "msm8960-camss");
 	if (IS_ERR(cam->framelock)) {
 		ret = PTR_ERR(cam->framelock);
@@ -678,32 +675,43 @@ static int camss_framelock(void *arg)
 {
 	struct camss *cam = arg;
 	unsigned long next_status = jiffies + HZ;
+	u32 frame_done = cam->input ? VFE_WM2_DONE : VFE_COMPOSITE2_DONE;
 
 	while (!kthread_should_stop()) {
 		u32 s0 = readl(cam->vfe + VFE_IRQ_STATUS_0);
 
-		if (cam->streaming && (s0 & VFE_FRM_DONE)) {
+		/* Rear NV21 needs both WM2 (Y) and WM3 (VU) to finish. */
+		if (cam->streaming && (s0 & frame_done)) {
 			struct vb2_v4l2_buffer *done;
 			struct camss_buffer *buf;
 			dma_addr_t dma;
 			unsigned long flags;
 			u32 pp;
-			int completed;
+			int completed, chroma_completed;
 
-			/* The first boundary primes the receiver without completing a frame. */
-			if (cam->skip_first) {
-				cam->skip_first = false;
+			pp = readl(cam->vfe + VFE_BUS_PING_PONG_STATUS);
+			completed = (pp & VFE_WM2_ON_PONG) ?
+				SLOT_PING : SLOT_PONG;
+			chroma_completed = (pp & VFE_WM3_ON_PONG) ?
+				SLOT_PING : SLOT_PONG;
+
+			/* Prime both rear bank pairs before returning complete frames. */
+			if (cam->skip_frames) {
+				cam->skip_frames--;
+				if (!cam->input) {
+					done = cam->slot[completed];
+					dma = done ?
+						vb2_dma_contig_plane_dma_addr(&done->vb2_buf, 0) :
+						cam->sink_dma;
+					camss_vfe_program_buffers(cam, completed,
+								  chroma_completed, dma);
+				}
 				writel(s0 & VFE_IRQ_MASK_0_VALUE, cam->vfe + VFE_IRQ_CLEAR_0);
 				writel(readl(cam->vfe + VFE_IRQ_STATUS_1),
 				       cam->vfe + VFE_IRQ_CLEAR_1);
 				writel(VFE_IRQ_ACK, cam->vfe + VFE_IRQ_CMD);
 				continue;
 			}
-
-			pp = readl(cam->vfe + VFE_BUS_PING_PONG_STATUS);
-			completed = (pp & VFE_WM2_ON_PONG) ?
-				SLOT_PING : SLOT_PONG;
-
 			/* stop_streaming() holds the queue mutex across kthread_stop(). */
 			spin_lock_irqsave(&cam->buf_lock, flags);
 			done = cam->slot[completed];
@@ -717,7 +725,7 @@ static int camss_framelock(void *arg)
 			dma = buf ?
 				vb2_dma_contig_plane_dma_addr(&buf->vb.vb2_buf, 0) :
 				cam->sink_dma;
-			camss_vfe_program_buffers(cam, completed, dma);
+			camss_vfe_program_buffers(cam, completed, chroma_completed, dma);
 			spin_unlock_irqrestore(&cam->buf_lock, flags);
 
 			writel(s0 & VFE_IRQ_MASK_0_VALUE, cam->vfe + VFE_IRQ_CLEAR_0);
