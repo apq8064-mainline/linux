@@ -230,6 +230,7 @@
 
 /* Pixel pipeline. Blocks not listed stay disabled. */
 #define VFE_MODULE_CFG					0x010
+#define VFE_MODULE_CFG_LINEARIZATION			BIT(0)
 #define VFE_MODULE_CFG_DEMUX				BIT(2)
 #define VFE_MODULE_CFG_DEMOSAIC				BIT(4)
 #define VFE_MODULE_CFG_RGB_TO_YCBCR			BIT(18)
@@ -240,6 +241,34 @@
 #define VFE_MODULE_CFG_CHROMA_420			BIT(23)
 #define VFE_CORE_CFG					0x014
 #define VFE_CORE_CFG_PATTERN_GRBG			1
+
+/*
+ * Linearization applies a curve with eight knee points to each of the four
+ * Bayer channels. Within each of the nine segments:
+ *   out = base + (in - segment start) * slope / 512
+ * Samples are 12 bits wide here. The knees are in registers, four words for
+ * each channel, and the base and slope of every segment are in a table.
+ */
+#define VFE_LINEARIZATION_BANK_SEL			0x264
+#define VFE_LINEARIZATION_KNEE(n)			\
+	((n) < 3 ? 0x268 + 4 * (n) : 0x67c + 4 * ((n) - 3))
+#define VFE_LINEARIZATION_KNEE_WORDS			16
+#define VFE_LINEARIZATION_KNEE_PAIR(first, second)	((first) << 16 | (second))
+#define VFE_LINEARIZATION_KNEES				8
+#define VFE_LINEARIZATION_CHANNELS			4
+#define VFE_LINEARIZATION_ENTRY(base, slope)		((slope) << 12 | (base))
+#define VFE_LINEARIZATION_SLOPE_UNITY			512
+#define VFE_LINEARIZATION_MAX				4095
+/* Spacing of the knees above the black level. */
+#define VFE_LINEARIZATION_KNEE_STEP			480
+
+/* Port for loading the lookup tables of the pixel pipeline. */
+#define VFE_DMI_CFG					0x598
+#define VFE_DMI_CFG_AUTO_INCREMENT			BIT(8)
+#define VFE_DMI_NONE					0
+#define VFE_DMI_LINEARIZATION_BANK0			1
+#define VFE_DMI_ADDR					0x59c
+#define VFE_DMI_DATA_LO					0x5a4
 
 /* The demux splits the Bayer samples into colours and applies gains. */
 #define VFE_DEMUX_CFG					0x284
@@ -320,6 +349,12 @@ static struct camss_buffer *to_camss_buffer(struct vb2_v4l2_buffer *vbuf)
 
 #define FRONT_WIDTH 1936
 #define FRONT_HEIGHT 1090
+/*
+ * Value of a black pixel in the sensor's 10-bit samples, measured with the
+ * lens covered, and the same level in the 12-bit pixel pipeline.
+ */
+#define FRONT_BLACK_LEVEL 64
+#define FRONT_PIPE_BLACK_LEVEL (FRONT_BLACK_LEVEL << 2)
 /* The RDI writer pads RAW10 rows to 64-bit words, not 128-bit beats. */
 #define FRONT_STRIDE ALIGN(DIV_ROUND_UP(FRONT_WIDTH * 10, 8), 8)
 #define FRONT_FRAME_SIZE (FRONT_STRIDE * FRONT_HEIGHT)
@@ -721,9 +756,60 @@ static void camss_vfe_config_rdi(struct camss *cam)
 	}
 }
 
+static void camss_vfe_dmi_select(struct camss *cam, u32 table)
+{
+	writel(VFE_DMI_CFG_AUTO_INCREMENT | table, cam->vfe + VFE_DMI_CFG);
+	writel(0, cam->vfe + VFE_DMI_ADDR);
+}
+
 /*
- * Pixel pipeline for the front camera: CAMIF, demux, demosaic, colour
- * conversion and 4:2:0 subsampling, written as NV12 by WM0 (Y) and WM1 (CbCr).
+ * Subtract the sensor's black level and stretch the remaining range back to
+ * full scale. All four Bayer channels use the same curve.
+ */
+static void camss_vfe_load_black_level(struct camss *cam)
+{
+	const u32 black = FRONT_PIPE_BLACK_LEVEL;
+	const u32 range = VFE_LINEARIZATION_MAX - black;
+	const u32 slope = DIV_ROUND_CLOSEST(VFE_LINEARIZATION_MAX *
+					    VFE_LINEARIZATION_SLOPE_UNITY,
+					    range);
+	u32 knee[VFE_LINEARIZATION_KNEES];
+	unsigned int i, channel;
+
+	for (i = 0; i < VFE_LINEARIZATION_KNEES; i++)
+		knee[i] = black + i * VFE_LINEARIZATION_KNEE_STEP;
+
+	writel(0, cam->vfe + VFE_LINEARIZATION_BANK_SEL);
+	/* Each word holds two knees, so a channel repeats every four words. */
+	for (i = 0; i < VFE_LINEARIZATION_KNEE_WORDS; i++) {
+		unsigned int first = 2 * (i % 4);
+
+		writel(VFE_LINEARIZATION_KNEE_PAIR(knee[first], knee[first + 1]),
+		       cam->vfe + VFE_LINEARIZATION_KNEE(i));
+	}
+
+	camss_vfe_dmi_select(cam, VFE_DMI_LINEARIZATION_BANK0);
+	/* The segment below the first knee, the black level, stays at zero. */
+	for (i = 0; i <= VFE_LINEARIZATION_KNEES; i++) {
+		u32 entry = 0;
+
+		if (i) {
+			u32 base = DIV_ROUND_CLOSEST((knee[i - 1] - black) *
+						     VFE_LINEARIZATION_MAX,
+						     range);
+
+			entry = VFE_LINEARIZATION_ENTRY(base, slope);
+		}
+		for (channel = 0; channel < VFE_LINEARIZATION_CHANNELS; channel++)
+			writel(entry, cam->vfe + VFE_DMI_DATA_LO);
+	}
+	camss_vfe_dmi_select(cam, VFE_DMI_NONE);
+}
+
+/*
+ * Pixel pipeline for the front camera: CAMIF, linearization, demux, demosaic,
+ * colour conversion and 4:2:0 subsampling, written as NV12 by WM0 (Y) and
+ * WM1 (CbCr).
  * The demosaic coefficient registers are left at their reset value of zero.
  */
 static void camss_vfe_config_pix(struct camss *cam)
@@ -765,7 +851,8 @@ static void camss_vfe_config_pix(struct camss *cam)
 	writel(0x3fff3fff, b + VFE_CAMIF_IRQ_SUBSAMPLE_CFG);
 
 	writel(VFE_CORE_CFG_PATTERN_GRBG, b + VFE_CORE_CFG);
-	writel(VFE_MODULE_CFG_DEMUX | VFE_MODULE_CFG_DEMOSAIC |
+	writel(VFE_MODULE_CFG_LINEARIZATION |
+	       VFE_MODULE_CFG_DEMUX | VFE_MODULE_CFG_DEMOSAIC |
 	       VFE_MODULE_CFG_RGB_TO_YCBCR | VFE_MODULE_CFG_CHROMA_420,
 	       b + VFE_MODULE_CFG);
 
@@ -804,6 +891,8 @@ static void camss_vfe_config_pix(struct camss *cam)
 
 	writel(VFE_CLAMP_FULL_RANGE_MAX, b + VFE_CLAMP_MAX_CFG);
 	writel(0, b + VFE_CLAMP_MIN_CFG);
+
+	camss_vfe_load_black_level(cam);
 
 	/* Line based writers have to load their sizes before CAMIF starts. */
 	writel(VFE_BUS_CMD_RELOAD_WM(0) | VFE_BUS_CMD_RELOAD_WM(1),
