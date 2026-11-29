@@ -255,6 +255,26 @@
 		};
 	};
 
+	i2c-nfc {
+		compatible = "i2c-gpio";
+		sda-gpios = <&tlmm_pinmux 10 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&tlmm_pinmux 11 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_i2c_state>;
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		nfc@77 {
+			compatible = "brcm,bcm20791";
+			reg = <0x77>;
+			interrupts-extended = <&pm8921_gpio 29 IRQ_TYPE_LEVEL_HIGH>;
+			enable-gpios = <&pm8921_gpio 11 GPIO_ACTIVE_HIGH>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&nfc_irq_state>, <&nfc_enable_state>;
+		};
+	};
+
 	ice4_gpio: gpio-controller {
 		compatible = "samsung,ice4-gpio";
 		scl-gpios = <&pm8921_mpps 9 GPIO_ACTIVE_HIGH>;
@@ -1004,6 +1024,23 @@
 		qcom,pull-up-strength = <PMIC_GPIO_PULL_UP_1P5_30>;
 	};
 
+	nfc_irq_state: nfc-irq-state {
+		pins = "gpio29";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <PM8921_GPIO_S4>;
+		input-enable;
+		bias-pull-down;
+	};
+
+	nfc_enable_state: nfc-enable-state {
+		pins = "gpio11";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <PM8921_GPIO_S4>;
+		drive-push-pull;
+		bias-disable;
+		output-low;
+	};
+
 	ice4_reset_state: ice4-reset-state {
 		pins = "gpio9", "gpio36";
 		function = PMIC_GPIO_FUNC_NORMAL;
@@ -1135,6 +1172,13 @@
 };
 
 &tlmm_pinmux {
+	nfc_i2c_state: nfc-i2c-state {
+		pins = "gpio10", "gpio11";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	front_cam_mclk_state: front-cam-mclk-state {
 		pins = "gpio2";
 		function = "cam_mclk";
