@@ -935,6 +935,11 @@
 		reg = <0>;
 		compatible = "samsung,magna-octa-fhd";
 
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_id_default>;
+		/* LDI_CHIP_SELECT: high for LSI, low for Magna. */
+		samsung,controller-id-gpios = <&pm8921_gpio 5 GPIO_ACTIVE_HIGH>;
+
 		port {
 			panel_in: endpoint {
 				remote-endpoint = <&dsi0_out>;
@@ -986,6 +991,19 @@
 };
 
 &pm8921_gpio {
+	/*
+	 * The panel's LDI select pin. A Magna panel pulls it low, so it
+	 * needs the pull-up; the settings are those of the downstream kernel.
+	 */
+	panel_id_default: panel-id-default-state {
+		pins = "gpio5";
+		function = PMIC_GPIO_FUNC_NORMAL;
+		power-source = <PM8921_GPIO_S4>;
+		input-enable;
+		bias-pull-up;
+		qcom,pull-up-strength = <PMIC_GPIO_PULL_UP_1P5_30>;
+	};
+
 	ice4_reset_state: ice4-reset-state {
 		pins = "gpio9", "gpio36";
 		function = PMIC_GPIO_FUNC_NORMAL;
