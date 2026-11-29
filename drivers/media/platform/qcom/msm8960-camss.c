@@ -631,6 +631,7 @@ static int camss_start_streaming(struct vb2_queue *q, unsigned int count)
 
 	cam->streaming = true;
 	cam->skip_frames = cam->input ? 1 : 2;
+	cam->sequence = 0;
 	cam->framelock = kthread_run(camss_framelock, cam, "msm8960-camss");
 	if (IS_ERR(cam->framelock)) {
 		ret = PTR_ERR(cam->framelock);
@@ -736,10 +737,12 @@ static int camss_framelock(void *arg)
 			if (done) {
 
 				done->vb2_buf.timestamp = ktime_get_ns();
-				done->sequence = cam->sequence++;
+				done->sequence = cam->sequence;
 				vb2_buffer_done(&done->vb2_buf,
 						VB2_BUF_STATE_DONE);
 			}
+			/* A frame written to the sink buffer was dropped: count it. */
+			cam->sequence++;
 			continue;
 		}
 		if (cam->input && time_after(jiffies, next_status)) {
