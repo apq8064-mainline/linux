@@ -12,7 +12,8 @@ maintainers:
 description:
   Sound card using the APQ8064 Apps-managed SLIMbus controller and a
   WCD9310 tabla2x codec. LINEOUT2/4 drive an external speaker amplifier,
-  and the codec directly drives the call earpiece and headphones.
+  and the codec directly drives the call earpiece and headphones. It can
+  also record from a main microphone on AMIC3.
 
 properties:
   compatible:
@@ -39,6 +40,20 @@ properties:
     maxItems: 1
     description: Active-high enable for the external speaker amplifier
 
+  audio-routing:
+    $ref: /schemas/types.yaml#/definitions/non-unique-string-array
+    description:
+      Connections of the microphones, as pairs of sink and source. Capture is
+      only available if present.
+    items:
+      enum:
+        - AMIC3
+        - Main Mic
+        - main-mic-bias
+
+  main-mic-bias-supply:
+    description: Supply of an external bias circuit of the main microphone
+
 required:
   - compatible
   - model
@@ -56,4 +71,8 @@ examples:
         model = "apq8064-tabla";
         codec = <&tabla_codec>;
         speaker-en-gpios = <&pm8921_gpio 18 GPIO_ACTIVE_HIGH>;
+        main-mic-bias-supply = <&main_mic_bias>;
+        audio-routing =
+            "AMIC3", "Main Mic",
+            "Main Mic", "main-mic-bias";
     };
