@@ -3,6 +3,7 @@
  * Copyright (c) 2011-2017, The Linux Foundation
  */
 
+#include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/dmaengine.h>
@@ -132,6 +133,7 @@
 #define PORT_STAT_OVERFLOW	BIT(2)
 #define PORT_STAT_UNDERFLOW	BIT(3)
 #define PORT_STAT_DISCONNECT	BIT(19)
+#define PORT_STAT_PIPE		GENMASK(11, 4)
 
 #define MGR_INT_RECFG_DONE	BIT(24)
 
@@ -169,6 +171,7 @@ struct qcom_slim_ctrl {
 	struct clk		*hclk;
 	struct dma_chan		*dma_chans[SLIM_NMGR_PORTS];
 	u8			port_ch[SLIM_NMGR_PORTS];
+	enum dma_transfer_direction port_dir[SLIM_NMGR_PORTS];
 	bool			port_connected[SLIM_NMGR_PORTS];
 	bool			port_enabled[SLIM_NMGR_PORTS];
 	u8			pgdla;
@@ -250,12 +253,15 @@ static void qcom_slim_config_port(struct qcom_slim_ctrl *ctrl, u8 pn)
 	mb();
 }
 
-static int qcom_slim_connect_port(struct qcom_slim_ctrl *ctrl, u8 pn)
+static int qcom_slim_connect_port(struct qcom_slim_ctrl *ctrl, u8 pn,
+				  enum dma_transfer_direction dir)
 {
 	struct dma_slave_config cfg = {
-		.direction = DMA_MEM_TO_DEV,
+		.direction = dir,
+		.src_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES,
 		.dst_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES,
 		/* BAM interprets maxburst as the descriptor-count threshold. */
+		.src_maxburst = 1,
 		.dst_maxburst = 1,
 	};
 	struct dma_chan *chan;
@@ -265,7 +271,7 @@ static int qcom_slim_connect_port(struct qcom_slim_ctrl *ctrl, u8 pn)
 	if (pn >= SLIM_NMGR_PORTS)
 		return -EINVAL;
 	if (ctrl->port_connected[pn])
-		return 0;
+		return ctrl->port_dir[pn] == dir ? 0 : -EBUSY;
 
 	ret = pm_runtime_resume_and_get(ctrl->dev);
 	if (ret < 0)
@@ -274,7 +280,8 @@ static int qcom_slim_connect_port(struct qcom_slim_ctrl *ctrl, u8 pn)
 	if (ret)
 		goto put_ctrl;
 
-	snprintf(name, sizeof(name), "tx%u", pn);
+	snprintf(name, sizeof(name), "%s%u",
+		 dir == DMA_DEV_TO_MEM ? "rx" : "tx", pn);
 	chan = dma_request_chan(ctrl->dev, name);
 	if (IS_ERR(chan)) {
 		ret = PTR_ERR(chan);
@@ -289,6 +296,7 @@ static int qcom_slim_connect_port(struct qcom_slim_ctrl *ctrl, u8 pn)
 
 	/* The client must prime DMA before enabling the hardware port. */
 	ctrl->dma_chans[pn] = chan;
+	ctrl->port_dir[pn] = dir;
 	ctrl->port_connected[pn] = true;
 	ctrl->port_enabled[pn] = false;
 	return 0;
@@ -327,11 +335,21 @@ int qcom_slim_port_enable_hw(struct slim_controller *sctrl, u8 pn)
 	/* The PGD accepts CONNECT after its hardware port has been enabled. */
 	wbuf[0] = port;
 	wbuf[1] = ctrl->port_ch[pn];
+	if (ctrl->port_dir[pn] == DMA_DEV_TO_MEM)
+		txn.mc = SLIM_MSG_MC_CONNECT_SINK;
 	txn.la = ctrl->pgdla;
 	ret = slim_do_transfer(sctrl, &txn);
-	if (ret)
+	if (ret) {
 		qcom_slim_port_disable_hw(sctrl, pn);
-	return ret;
+		return ret;
+	}
+
+	/* The port status tells which BAM pipe its DMA channel has to be. */
+	dev_dbg(ctrl->dev, "port %u uses BAM pipe %lu\n", port,
+		FIELD_GET(PORT_STAT_PIPE,
+			  readl_relaxed(ctrl->base +
+					PGD_PORT(PGD_PORT_STAT_V1, port))));
+	return 0;
 }
 EXPORT_SYMBOL_GPL(qcom_slim_port_enable_hw);
 
@@ -388,6 +406,7 @@ int qcom_slim_port_xfer(struct slim_controller *sctrl, u8 pn,
 					     ctrl);
 	struct dma_chan *chan;
 	struct dma_async_tx_descriptor *desc;
+	unsigned long flags = 0;
 	dma_cookie_t tx_cookie;
 
 	if (pn >= SLIM_NMGR_PORTS)
@@ -397,9 +416,17 @@ int qcom_slim_port_xfer(struct slim_controller *sctrl, u8 pn,
 	if (!chan)
 		return -EINVAL;
 
-	/* Each period needs EOT, completion notification and ordered writes. */
-	desc = dmaengine_prep_slave_sg(chan, sgl, sg_len, DMA_MEM_TO_DEV,
-				       DMA_PREP_INTERRUPT | DMA_PREP_FENCE);
+	/*
+	 * Each period needs a completion interrupt. Data sent to the port
+	 * also needs EOT and ordered writes. The BAM driver sets EOT for
+	 * DMA_PREP_INTERRUPT and then expects its interrupt, but a port
+	 * receiving a stream never signals EOT. Without that flag, it
+	 * interrupts at the end of the descriptor.
+	 */
+	if (ctrl->port_dir[pn] == DMA_MEM_TO_DEV)
+		flags = DMA_PREP_INTERRUPT | DMA_PREP_FENCE;
+	desc = dmaengine_prep_slave_sg(chan, sgl, sg_len, ctrl->port_dir[pn],
+				       flags);
 	if (!desc)
 		return -ENOMEM;
 
@@ -836,12 +863,13 @@ static int qcom_xfer_msg(struct slim_controller *sctrl,
 			return -EINVAL;
 		if (txn->mc == SLIM_MSG_MC_DISCONNECT_PORT)
 			return qcom_slim_disconnect_port(ctrl, SLIM_PORT_START + pn);
-		if (txn->mc != SLIM_MSG_MC_CONNECT_SOURCE)
-			return -EOPNOTSUPP;
 		if (txn->msg->num_bytes != 2)
 			return -EINVAL;
 
-		err = qcom_slim_connect_port(ctrl, pn);
+		/* A source port sends memory to the bus, a sink receives. */
+		err = qcom_slim_connect_port(ctrl, pn,
+					     txn->mc == SLIM_MSG_MC_CONNECT_SINK ?
+					     DMA_DEV_TO_MEM : DMA_MEM_TO_DEV);
 		if (err)
 			return err;
 
