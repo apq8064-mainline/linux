@@ -10,6 +10,9 @@
  * (channels 138/139), so the SLIM transport is always run stereo:
  * a mono PCM stream is replicated to both channels, a stereo stream is
  * de-interleaved and one channel is driven per port.
+ *
+ * Capture is mono, from the codec's SLIM TX7 port. The DMA writes straight
+ * into the PCM buffer, one period per descriptor.
  */
 
 #include <linux/atomic.h>
@@ -28,6 +31,11 @@
 
 #define APQ8064_SLIM_SCH_L	138	/* RX1, SLIM port 10 */
 #define APQ8064_SLIM_SCH_R	139	/* RX2, SLIM port 11 */
+#define APQ8064_SLIM_SCH_TX	134	/* TX7, SLIM port 6 */
+
+/* Playback uses the first two manager data ports. */
+#define APQ8064_SLIM_PLAYBACK_PORT	0
+#define APQ8064_SLIM_CAPTURE_PORT	2
 
 struct apq8064_slim_runtime {
 	struct snd_pcm_substream *substream;
@@ -40,6 +48,9 @@ struct apq8064_slim_runtime {
 	atomic_t pending[2];
 	unsigned int channels[2];
 	unsigned int nchannels;	/* PCM stream channel count (1 or 2) */
+	unsigned int nports;	/* SLIM ports in use, one DMA channel each */
+	unsigned int mgr_port;	/* first manager data port */
+	bool capture;
 	unsigned int pos;
 	unsigned int submit_pos;
 	unsigned int period_bytes;
@@ -116,6 +127,14 @@ static int apq8064_slim_submit(struct apq8064_slim_runtime *sr,
 	unsigned int buf;
 	int ret;
 
+	if (sr->capture) {
+		sg_init_table(&sg, 1);
+		sg_dma_address(&sg) = sr->substream->runtime->dma_addr + offset;
+		sg_dma_len(&sg) = sr->period_bytes;
+		return qcom_slim_port_xfer(sr->ctrl, sr->mgr_port, &sg, 1,
+					   apq8064_slim_dma_done_l, sr);
+	}
+
 	buf = offset / sr->period_bytes;
 	if (sr->nchannels == 1)
 		apq8064_slim_mono_fill(sr, offset, buf);
@@ -125,7 +144,7 @@ static int apq8064_slim_submit(struct apq8064_slim_runtime *sr,
 	sg_init_table(&sg, 1);
 	sg_dma_address(&sg) = sr->l_dma[buf];
 	sg_dma_len(&sg) = sr->ch_bytes;
-	ret = qcom_slim_port_xfer(sr->ctrl, 0, &sg, 1,
+	ret = qcom_slim_port_xfer(sr->ctrl, sr->mgr_port, &sg, 1,
 				  apq8064_slim_dma_done_l, sr);
 	if (ret)
 		return ret;
@@ -133,7 +152,7 @@ static int apq8064_slim_submit(struct apq8064_slim_runtime *sr,
 	sg_init_table(&sg, 1);
 	sg_dma_address(&sg) = sr->r_dma[buf];
 	sg_dma_len(&sg) = sr->ch_bytes;
-	return qcom_slim_port_xfer(sr->ctrl, 1, &sg, 1,
+	return qcom_slim_port_xfer(sr->ctrl, sr->mgr_port + 1, &sg, 1,
 				   apq8064_slim_dma_done_r, sr);
 }
 
@@ -159,17 +178,15 @@ static void apq8064_slim_period_work(struct work_struct *work)
 
 	if (!READ_ONCE(sr->running))
 		return;
+	/* A period is complete once every port is done with it. */
 	complete = atomic_read(&sr->pending[0]);
-	{
-		unsigned int r = atomic_read(&sr->pending[1]);
-
-		if (r < complete)
-			complete = r;
-	}
+	for (i = 1; i < sr->nports; i++)
+		complete = min_t(unsigned int, complete,
+				 atomic_read(&sr->pending[i]));
 	if (!complete)
 		return;
-	atomic_sub(complete, &sr->pending[0]);
-	atomic_sub(complete, &sr->pending[1]);
+	for (i = 0; i < sr->nports; i++)
+		atomic_sub(complete, &sr->pending[i]);
 
 	pos = (READ_ONCE(sr->pos) + complete * sr->period_bytes) %
 		sr->buffer_bytes;
@@ -191,14 +208,15 @@ static void apq8064_slim_period_work(struct work_struct *work)
 /* Called with the PCM stream lock held: never wait for elapsed_work here. */
 static int apq8064_slim_stop(struct apq8064_slim_runtime *sr)
 {
+	unsigned int i;
 	int ret = 0;
 
 	WRITE_ONCE(sr->running, false);
 	cancel_work_sync(&sr->period_work);
-	qcom_slim_port_disable_hw(sr->ctrl, 0);
-	qcom_slim_port_disable_hw(sr->ctrl, 1);
-	qcom_slim_port_xfer_stop(sr->ctrl, 0);
-	qcom_slim_port_xfer_stop(sr->ctrl, 1);
+	for (i = 0; i < sr->nports; i++)
+		qcom_slim_port_disable_hw(sr->ctrl, sr->mgr_port + i);
+	for (i = 0; i < sr->nports; i++)
+		qcom_slim_port_xfer_stop(sr->ctrl, sr->mgr_port + i);
 	/* A callback already in flight may have queued one last work item. */
 	cancel_work_sync(&sr->period_work);
 	cancel_work(&sr->elapsed_work);
@@ -242,6 +260,24 @@ static const struct snd_pcm_hardware apq8064_slim_hardware = {
 	.buffer_bytes_max = 65536,
 };
 
+static const struct snd_pcm_hardware apq8064_slim_capture_hardware = {
+	.info = SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER |
+		SNDRV_PCM_INFO_BATCH | SNDRV_PCM_INFO_MMAP |
+		SNDRV_PCM_INFO_MMAP_VALID,
+	.formats = SNDRV_PCM_FMTBIT_S16_LE,
+	.rates = SNDRV_PCM_RATE_48000,
+	.rate_min = 48000,
+	.rate_max = 48000,
+	.channels_min = 1,
+	.channels_max = 1,
+	/* 43 to 171 ms, each in one BAM descriptor */
+	.period_bytes_min = 4096,
+	.period_bytes_max = 16384,
+	.periods_min = 4,
+	.periods_max = 16,
+	.buffer_bytes_max = 65536,
+};
+
 static int apq8064_slim_open(struct snd_soc_component *component,
 			    struct snd_pcm_substream *substream)
 {
@@ -258,16 +294,31 @@ static int apq8064_slim_open(struct snd_soc_component *component,
 	sr->substream = substream;
 	sr->ctrl = sdev->ctrl;
 	sr->dma_dev = sdev->dev.parent;
-	sr->channels[0] = APQ8064_SLIM_SCH_L;
-	sr->channels[1] = APQ8064_SLIM_SCH_R;
+	sr->capture = substream->stream == SNDRV_PCM_STREAM_CAPTURE;
+	if (sr->capture) {
+		sr->channels[0] = APQ8064_SLIM_SCH_TX;
+		sr->nports = 1;
+		sr->mgr_port = APQ8064_SLIM_CAPTURE_PORT;
+	} else {
+		sr->channels[0] = APQ8064_SLIM_SCH_L;
+		sr->channels[1] = APQ8064_SLIM_SCH_R;
+		sr->nports = 2;
+		sr->mgr_port = APQ8064_SLIM_PLAYBACK_PORT;
+	}
 	sr->nchannels = 1;
 	INIT_WORK(&sr->period_work, apq8064_slim_period_work);
 	INIT_WORK(&sr->elapsed_work, apq8064_slim_elapsed_work);
 	atomic_set(&sr->pending[0], 0);
 	atomic_set(&sr->pending[1], 0);
 
-	runtime->hw = apq8064_slim_hardware;
+	runtime->hw = sr->capture ? apq8064_slim_capture_hardware :
+				    apq8064_slim_hardware;
 	ret = snd_pcm_hw_constraint_integer(runtime, SNDRV_PCM_HW_PARAM_PERIODS);
+	if (ret >= 0)
+		/* The manager port moves data in 8 byte bursts. */
+		ret = snd_pcm_hw_constraint_step(runtime, 0,
+						 SNDRV_PCM_HW_PARAM_PERIOD_BYTES,
+						 8);
 	if (ret < 0) {
 		kfree(sr);
 		return ret;
@@ -329,10 +380,21 @@ static int apq8064_slim_hw_params(struct snd_soc_component *component,
 	sr->config.rate = params_rate(params);
 	sr->config.bps = params_width(params);
 	/* The WCD9310 IFC always runs both RX slave ports. */
-	sr->config.ch_count = 2;
+	sr->config.ch_count = sr->nports;
 	sr->config.chs = sr->channels;
-	sr->config.port_mask = BIT(10) | BIT(11);
-	sr->config.direction = SNDRV_PCM_STREAM_PLAYBACK;
+	sr->config.port_mask = sr->capture ? BIT(6) : BIT(10) | BIT(11);
+	sr->config.direction = substream->stream;
+	sr->config.mgr_port = sr->mgr_port;
+
+	if (sr->capture) {
+		sr->stream = slim_stream_allocate(sdev, "apq8064-capture");
+		if (IS_ERR(sr->stream)) {
+			ret = PTR_ERR(sr->stream);
+			sr->stream = NULL;
+			return ret;
+		}
+		return 0;
+	}
 
 	buf_size = sr->ch_bytes;
 	for (i = 0; i < 2; i++) {
@@ -381,7 +443,8 @@ static int apq8064_slim_hw_free(struct snd_soc_component *component,
 		sr->stream = NULL;
 	}
 	apq8064_slim_free_bufs(sr);
-	snd_pcm_set_runtime_buffer(substream, NULL);
+	if (!sr->capture)
+		snd_pcm_set_runtime_buffer(substream, NULL);
 	return ret;
 }
 
@@ -409,7 +472,7 @@ static int apq8064_slim_trigger(struct snd_soc_component *component,
 				struct snd_pcm_substream *substream, int cmd)
 {
 	struct apq8064_slim_runtime *sr = substream->runtime->private_data;
-	unsigned int offset;
+	unsigned int offset, i;
 	int ret;
 
 	switch (cmd) {
@@ -432,12 +495,12 @@ static int apq8064_slim_trigger(struct snd_soc_component *component,
 			if (ret)
 				goto stop;
 		}
-		ret = qcom_slim_port_enable_hw(sr->ctrl, 0);
-		if (ret)
-			goto stop;
-		ret = qcom_slim_port_enable_hw(sr->ctrl, 1);
-		if (ret)
-			goto stop;
+		for (i = 0; i < sr->nports; i++) {
+			ret = qcom_slim_port_enable_hw(sr->ctrl,
+						       sr->mgr_port + i);
+			if (ret)
+				goto stop;
+		}
 		ret = slim_stream_enable(sr->stream);
 		if (ret)
 			goto stop;
@@ -494,13 +557,25 @@ const struct snd_soc_component_driver apq8064_slim_component = {
 	.pcm_new = apq8064_slim_pcm_new,
 };
 
-struct snd_soc_dai_driver apq8064_slim_dai = {
-	.name = "apq8064-slim",
-	.playback = {
-		.stream_name = "CPU Playback",
-		.rates = SNDRV_PCM_RATE_48000,
-		.formats = SNDRV_PCM_FMTBIT_S16_LE,
-		.channels_min = 1,
-		.channels_max = 2,
+struct snd_soc_dai_driver apq8064_slim_dais[APQ8064_SLIM_NUM_DAIS] = {
+	{
+		.name = "apq8064-slim",
+		.playback = {
+			.stream_name = "CPU Playback",
+			.rates = SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+			.channels_min = 1,
+			.channels_max = 2,
+		},
+	},
+	{
+		.name = "apq8064-slim-capture",
+		.capture = {
+			.stream_name = "CPU Capture",
+			.rates = SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+			.channels_min = 1,
+			.channels_max = 1,
+		},
 	},
 };

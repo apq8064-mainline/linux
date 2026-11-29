@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Qualcomm APQ8064 with WCD9310, using Apps-managed SLIMbus playback. */
+/* Qualcomm APQ8064 with WCD9310, using Apps-managed SLIMbus audio. */
 
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
@@ -12,11 +12,17 @@
 
 #include "apq8064-slim.h"
 
+enum {
+	TABLA_LINK_PLAYBACK,
+	TABLA_LINK_CAPTURE,
+	TABLA_NUM_LINKS
+};
+
 struct apq8064_tabla {
 	struct snd_soc_card card;
-	struct snd_soc_dai_link link;
-	struct snd_soc_dai_link_component cpu;
-	struct snd_soc_dai_link_component codec;
+	struct snd_soc_dai_link links[TABLA_NUM_LINKS];
+	struct snd_soc_dai_link_component cpus[TABLA_NUM_LINKS];
+	struct snd_soc_dai_link_component codecs[TABLA_NUM_LINKS];
 	struct snd_soc_dai_link_component platform;
 	struct gpio_desc *spk_en;
 	struct gpio_desc *spk_en2;
@@ -68,6 +74,16 @@ static const struct snd_soc_dapm_route apq8064_tabla_routes[] = {
 	{ "Earpiece", NULL, "EAR" },
 	{ "Headphone", NULL, "HPHL" },
 	{ "Headphone", NULL, "HPHR" },
+};
+
+/*
+ * Added for boards with a capture link. Their "audio-routing" property says
+ * which codec inputs the microphones are wired to.
+ */
+static const struct snd_soc_dapm_widget apq8064_tabla_capture_widgets[] = {
+	SND_SOC_DAPM_MIC("Main Mic", NULL),
+	/* The widget name is also the name of the supply in the DT. */
+	SND_SOC_DAPM_REGULATOR_SUPPLY("main-mic-bias", 0, 0),
 };
 
 /* Only dual-amplifier boards wire the additional LINEOUT1/3 pair. */
@@ -131,6 +147,22 @@ static int apq8064_tabla_link_init(struct snd_soc_pcm_runtime *rtd)
 				       &priv->headphone_gpio);
 }
 
+static int apq8064_tabla_capture_init(struct snd_soc_pcm_runtime *rtd)
+{
+	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(rtd->card);
+	const unsigned int tx_slots[] = { 134 };
+	int ret;
+
+	ret = snd_soc_dai_set_channel_map(snd_soc_rtd_to_codec(rtd, 0),
+					  ARRAY_SIZE(tx_slots), tx_slots,
+					  0, NULL);
+	if (ret)
+		return ret;
+
+	return snd_soc_dapm_new_controls(dapm, apq8064_tabla_capture_widgets,
+				ARRAY_SIZE(apq8064_tabla_capture_widgets));
+}
+
 static void apq8064_tabla_link_exit(struct snd_soc_pcm_runtime *rtd)
 {
 	struct apq8064_tabla *priv = snd_soc_card_get_drvdata(rtd->card);
@@ -153,9 +185,35 @@ static void apq8064_tabla_put_codec_node(void *data)
 	of_node_put(data);
 }
 
+static void apq8064_tabla_fill_link(struct apq8064_tabla *priv,
+				    struct device_node *codec_node,
+				    unsigned int i, const char *name,
+				    const char *cpu_dai, const char *codec_dai)
+{
+	struct snd_soc_dai_link *link = &priv->links[i];
+
+	priv->cpus[i].of_node = priv->platform.of_node;
+	priv->cpus[i].dai_name = cpu_dai;
+	priv->codecs[i].of_node = codec_node;
+	priv->codecs[i].dai_name = codec_dai;
+	link->name = name;
+	link->stream_name = name;
+	link->cpus = &priv->cpus[i];
+	link->num_cpus = 1;
+	link->codecs = &priv->codecs[i];
+	link->num_codecs = 1;
+	link->platforms = &priv->platform;
+	link->num_platforms = 1;
+	/* Codec port setup precedes host activation; shutdown reverses this. */
+	link->trigger_start = SND_SOC_TRIGGER_ORDER_LDC;
+	link->trigger_stop = SND_SOC_TRIGGER_ORDER_LDC;
+	link->nonatomic = true;
+}
+
 static int apq8064_tabla_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct device_node *codec_node;
 	struct apq8064_tabla *priv;
 	struct snd_soc_card *card;
 	int ret;
@@ -175,39 +233,30 @@ static int apq8064_tabla_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(priv->spk_en2),
 				     "failed to get bottom speaker enable GPIO\n");
 
-	priv->codec.of_node = of_parse_phandle(dev->of_node, "codec", 0);
-	if (!priv->codec.of_node)
+	codec_node = of_parse_phandle(dev->of_node, "codec", 0);
+	if (!codec_node)
 		return -EINVAL;
 	ret = devm_add_action_or_reset(dev, apq8064_tabla_put_codec_node,
-				       priv->codec.of_node);
+				       codec_node);
 	if (ret)
 		return ret;
 
-	priv->cpu.of_node = dev->of_node;
-	priv->cpu.dai_name = "apq8064-slim";
-	priv->codec.dai_name = "tabla_rx1";
 	priv->platform.of_node = dev->of_node;
-	priv->link.name = "Tabla";
-	priv->link.stream_name = "Tabla";
-	priv->link.init = apq8064_tabla_link_init;
-	priv->link.exit = apq8064_tabla_link_exit;
-	priv->link.cpus = &priv->cpu;
-	priv->link.num_cpus = 1;
-	priv->link.codecs = &priv->codec;
-	priv->link.num_codecs = 1;
-	priv->link.platforms = &priv->platform;
-	priv->link.num_platforms = 1;
-	/* Codec port setup precedes host activation; shutdown reverses this. */
-	priv->link.trigger_start = SND_SOC_TRIGGER_ORDER_LDC;
-	priv->link.trigger_stop = SND_SOC_TRIGGER_ORDER_LDC;
-	priv->link.nonatomic = true;
+	apq8064_tabla_fill_link(priv, codec_node, TABLA_LINK_PLAYBACK, "Tabla",
+				"apq8064-slim", "tabla_rx1");
+	priv->links[TABLA_LINK_PLAYBACK].init = apq8064_tabla_link_init;
+	priv->links[TABLA_LINK_PLAYBACK].exit = apq8064_tabla_link_exit;
+	apq8064_tabla_fill_link(priv, codec_node, TABLA_LINK_CAPTURE,
+				"Tabla Capture", "apq8064-slim-capture",
+				"tabla_tx7");
+	priv->links[TABLA_LINK_CAPTURE].init = apq8064_tabla_capture_init;
 
 	card = &priv->card;
 	card->dev = dev;
 	card->owner = THIS_MODULE;
 	/* Codec pins are intermediate nodes; only board outputs are sinks. */
 	card->fully_routed = true;
-	card->dai_link = &priv->link;
+	card->dai_link = priv->links;
 	card->num_links = 1;
 	card->controls = apq8064_tabla_controls;
 	card->num_controls = ARRAY_SIZE(apq8064_tabla_controls);
@@ -220,8 +269,15 @@ static int apq8064_tabla_probe(struct platform_device *pdev)
 	ret = snd_soc_of_parse_card_name(card, "model");
 	if (ret)
 		return ret;
+	if (device_property_present(dev, "audio-routing")) {
+		ret = snd_soc_of_parse_audio_routing(card, "audio-routing");
+		if (ret)
+			return ret;
+		card->num_links = TABLA_NUM_LINKS;
+	}
 	ret = devm_snd_soc_register_component(dev, &apq8064_slim_component,
-					      &apq8064_slim_dai, 1);
+					      apq8064_slim_dais,
+					      ARRAY_SIZE(apq8064_slim_dais));
 	if (ret)
 		return ret;
 	return devm_snd_soc_register_card(dev, card);
