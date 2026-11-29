@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/nfc/brcm,bcm20791.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Broadcom BCM20791 NFC controller
+
+maintainers:
+  - Alexandre MINETTE <contact@alex-min.fr>
+
+properties:
+  compatible:
+    const: brcm,bcm20791
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description: Asserted while the controller has data for the host.
+
+  enable-gpios:
+    maxItems: 1
+    description: The REG_PU pin, which powers up the controller.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - enable-gpios
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        nfc@77 {
+            compatible = "brcm,bcm20791";
+            reg = <0x77>;
+            interrupts-extended = <&gpio 29 IRQ_TYPE_LEVEL_HIGH>;
+            enable-gpios = <&gpio 11 GPIO_ACTIVE_HIGH>;
+        };
+    };
