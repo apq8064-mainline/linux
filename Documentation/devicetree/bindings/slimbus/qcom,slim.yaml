@@ -46,19 +46,16 @@ properties:
 
   dmas:
     minItems: 1
-    maxItems: 7
-    description: BAM channels for manager playback ports, starting at port 17
+    maxItems: 14
+    description:
+      BAM channels of the manager data ports. Port n, counting from port 17,
+      uses "tx<n>" to send data to the bus and "rx<n>" to receive from it.
 
   dma-names:
     minItems: 1
+    maxItems: 14
     items:
-      - const: tx0
-      - const: tx1
-      - const: tx2
-      - const: tx3
-      - const: tx4
-      - const: tx5
-      - const: tx6
+      pattern: "^(tx|rx)[0-6]$"
 
   interrupts:
     maxItems: 1
