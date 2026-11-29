@@ -65,10 +65,15 @@
 #define CSI_CSIPHY_OFFSET				0xc00
 #define VFE_IRQ_COMPOSITE_MASK				0x34
 #define VFE_BUS_CFG					0x3c
-#define VFE_BUS_IO_FORMAT				0x40
+/* One data source byte per write master: WM0-WM3, then WM4-WM6. */
+#define VFE_BUS_XBAR_CFG0				0x40
 #define VFE_RAW_IO_FORMAT				0x6f8
-#define VFE_BUS_OUTPUT_CFG				0x44
+#define VFE_BUS_XBAR_CFG1				0x44
 #define VFE_BUS_OUTPUT_CFG_1				0x48
+#define VFE_XBAR_WM(wm, src)				((u32)(src) << (((wm) % 4) * 8))
+#define VFE_XBAR_SRC_RDI0				0xa1
+#define VFE_XBAR_SRC_RDI1				0xc1
+#define VFE_XBAR_SRC_RDI2				0xe1
 #define VFE_WM2_IMAGE_SIZE				0x8c
 #define VFE_WM2_BUFFER_CFG				0x90
 #define VFE_WM3_IMAGE_SIZE				0xa4
@@ -95,8 +100,9 @@
 #define VFE_IRQ_MASK_1_VALUE				0x1c800000
 #define VFE_IRQ_COMPOSITE_MASK_VALUE			0x000c0000
 #define VFE_BUS_CFG_DEFAULT				0x02aaa771
-#define VFE_BUS_IO_FORMAT_VALUE				0xc1a10000
-#define VFE_BUS_OUTPUT_CFG_DEFAULT			0x000000e1
+#define VFE_BUS_XBAR_CFG0_VALUE				(VFE_XBAR_WM(2, VFE_XBAR_SRC_RDI0) | \
+							 VFE_XBAR_WM(3, VFE_XBAR_SRC_RDI1))
+#define VFE_BUS_XBAR_CFG1_VALUE				VFE_XBAR_WM(4, VFE_XBAR_SRC_RDI2)
 #define VFE_BUS_OUTPUT_CFG_1_VALUE			0x00000000
 #define VFE_RDI0_CFG_DEFAULT				0x30000014
 #define VFE_RDI1_CFG_DEFAULT				0x60000044
@@ -464,8 +470,8 @@ static int camss_vfe_config(struct camss *cam)
 
 	writel(VFE_IRQ_COMPOSITE_MASK_VALUE, b + VFE_IRQ_COMPOSITE_MASK);
 	writel(VFE_BUS_CFG_DEFAULT, b + VFE_BUS_CFG);
-	writel(VFE_BUS_IO_FORMAT_VALUE, b + VFE_BUS_IO_FORMAT);
-	writel(VFE_BUS_OUTPUT_CFG_DEFAULT, b + VFE_BUS_OUTPUT_CFG);
+	writel(VFE_BUS_XBAR_CFG0_VALUE, b + VFE_BUS_XBAR_CFG0);
+	writel(VFE_BUS_XBAR_CFG1_VALUE, b + VFE_BUS_XBAR_CFG1);
 	writel(VFE_BUS_OUTPUT_CFG_1_VALUE, b + VFE_BUS_OUTPUT_CFG_1);
 
 	writel(VFE_RDI0_CFG_DEFAULT, b + VFE_RDI0_CFG);
@@ -504,7 +510,7 @@ static int camss_vfe_config(struct camss *cam)
 		writel(0, b + VFE_RDI1_CFG);
 		writel(BIT(2), b + VFE_RDI0_CFG);
 		/* RDI0 -> WM2; the rear profile uses the same writer. */
-		writel(0x000000e1, b + VFE_BUS_OUTPUT_CFG);
+		writel(VFE_BUS_XBAR_CFG1_VALUE, b + VFE_BUS_XBAR_CFG1);
 		writel(0, b + VFE_IRQ_COMPOSITE_MASK);
 		writel((DIV_ROUND_UP(FRONT_WIDTH * 10, 128) - 1) << 16 |
 		       (FRONT_HEIGHT - 1), b + VFE_WM2_IMAGE_SIZE);
