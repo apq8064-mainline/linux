@@ -63,6 +63,18 @@
 			console-size = <0x20000>;
 			ftrace-size = <0x20000>;
 		};
+
+		/*
+		 * Camera frames need contiguous memory. A restarted front camera
+		 * stream allocates its buffers while the previous set can still
+		 * be held, which a 64 MiB pool has no room for.
+		 */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x8000000>;
+			linux,cma-default;
+		};
 	};
 
 	gpio-keys {
