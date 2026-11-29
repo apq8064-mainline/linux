@@ -233,6 +233,7 @@
 #define VFE_MODULE_CFG_LINEARIZATION			BIT(0)
 #define VFE_MODULE_CFG_DEMUX				BIT(2)
 #define VFE_MODULE_CFG_DEMOSAIC				BIT(4)
+#define VFE_MODULE_CFG_GAMMA				BIT(15)
 #define VFE_MODULE_CFG_RGB_TO_YCBCR			BIT(18)
 /*
  * The vendor library always sets this bit. Without it 4:2:0 output fails:
@@ -262,11 +263,21 @@
 /* Spacing of the knees above the black level. */
 #define VFE_LINEARIZATION_KNEE_STEP			480
 
+/*
+ * One gamma table for each RGB channel. An entry holds an 8-bit output value
+ * and the step to the next one, and covers 16 points of a 1024 point curve.
+ */
+#define VFE_GAMMA_BANK_SEL				0x3bc
+#define VFE_GAMMA_CHANNELS				3
+#define VFE_GAMMA_ENTRIES				64
+#define VFE_GAMMA_ENTRY(value, step)			((step) << 8 | (value))
+
 /* Port for loading the lookup tables of the pixel pipeline. */
 #define VFE_DMI_CFG					0x598
 #define VFE_DMI_CFG_AUTO_INCREMENT			BIT(8)
 #define VFE_DMI_NONE					0
 #define VFE_DMI_LINEARIZATION_BANK0			1
+#define VFE_DMI_GAMMA_BANK0(channel)			(8 + 2 * (channel))
 #define VFE_DMI_ADDR					0x59c
 #define VFE_DMI_DATA_LO					0x5a4
 
@@ -476,8 +487,8 @@ static const struct v4l2_pix_format front_pix_fmt = {
 };
 
 /*
- * Processed by the VFE with a BT.601 full range matrix. No gamma curve is
- * applied yet, so the samples are linear.
+ * Processed by the VFE: sRGB gamma, then a BT.601 full range matrix. No white
+ * balance or colour correction is applied yet.
  */
 static const struct v4l2_pix_format front_nv12_pix_fmt = {
 	.width = FRONT_WIDTH,
@@ -489,7 +500,7 @@ static const struct v4l2_pix_format front_nv12_pix_fmt = {
 	.colorspace = V4L2_COLORSPACE_SRGB,
 	.ycbcr_enc = V4L2_YCBCR_ENC_601,
 	.quantization = V4L2_QUANTIZATION_FULL_RANGE,
-	.xfer_func = V4L2_XFER_FUNC_NONE,
+	.xfer_func = V4L2_XFER_FUNC_SRGB,
 };
 
 /* The format of the enabled input. */
@@ -807,9 +818,40 @@ static void camss_vfe_load_black_level(struct camss *cam)
 }
 
 /*
+ * The sRGB transfer function, 255 * srgb(i / 1023), at i = 0, 16, 32, ...,
+ * 1008 and at 1023.
+ */
+static const u8 camss_srgb_curve[VFE_GAMMA_ENTRIES + 1] = {
+	0, 34, 49, 61, 71, 79, 86, 93, 99, 105, 110, 115,
+	120, 125, 129, 133, 137, 141, 145, 148, 152, 155, 158, 162,
+	165, 168, 171, 174, 177, 179, 182, 185, 188, 190, 193, 195,
+	198, 200, 203, 205, 207, 210, 212, 214, 216, 218, 221, 223,
+	225, 227, 229, 231, 233, 235, 237, 239, 241, 242, 244, 246,
+	248, 250, 252, 253, 255,
+};
+
+static void camss_vfe_load_gamma(struct camss *cam)
+{
+	unsigned int i, channel;
+
+	writel(0, cam->vfe + VFE_GAMMA_BANK_SEL);
+	for (channel = 0; channel < VFE_GAMMA_CHANNELS; channel++) {
+		camss_vfe_dmi_select(cam, VFE_DMI_GAMMA_BANK0(channel));
+		for (i = 0; i < VFE_GAMMA_ENTRIES; i++) {
+			u32 value = camss_srgb_curve[i];
+			u32 step = camss_srgb_curve[i + 1] - value;
+
+			writel(VFE_GAMMA_ENTRY(value, step),
+			       cam->vfe + VFE_DMI_DATA_LO);
+		}
+		camss_vfe_dmi_select(cam, VFE_DMI_NONE);
+	}
+}
+
+/*
  * Pixel pipeline for the front camera: CAMIF, linearization, demux, demosaic,
- * colour conversion and 4:2:0 subsampling, written as NV12 by WM0 (Y) and
- * WM1 (CbCr).
+ * gamma, colour conversion and 4:2:0 subsampling, written as NV12 by WM0 (Y)
+ * and WM1 (CbCr).
  * The demosaic coefficient registers are left at their reset value of zero.
  */
 static void camss_vfe_config_pix(struct camss *cam)
@@ -853,7 +895,8 @@ static void camss_vfe_config_pix(struct camss *cam)
 	writel(VFE_CORE_CFG_PATTERN_GRBG, b + VFE_CORE_CFG);
 	writel(VFE_MODULE_CFG_LINEARIZATION |
 	       VFE_MODULE_CFG_DEMUX | VFE_MODULE_CFG_DEMOSAIC |
-	       VFE_MODULE_CFG_RGB_TO_YCBCR | VFE_MODULE_CFG_CHROMA_420,
+	       VFE_MODULE_CFG_GAMMA | VFE_MODULE_CFG_RGB_TO_YCBCR |
+	       VFE_MODULE_CFG_CHROMA_420,
 	       b + VFE_MODULE_CFG);
 
 	writel(VFE_DEMUX_CFG_PERIOD_BAYER, b + VFE_DEMUX_CFG);
@@ -893,6 +936,7 @@ static void camss_vfe_config_pix(struct camss *cam)
 	writel(0, b + VFE_CLAMP_MIN_CFG);
 
 	camss_vfe_load_black_level(cam);
+	camss_vfe_load_gamma(cam);
 
 	/* Line based writers have to load their sizes before CAMIF starts. */
 	writel(VFE_BUS_CMD_RELOAD_WM(0) | VFE_BUS_CMD_RELOAD_WM(1),
