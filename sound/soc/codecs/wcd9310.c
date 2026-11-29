@@ -3,7 +3,8 @@
  * Qualcomm WCD9310 "tabla" SLIMbus audio codec driver
  *
  * Playback driver for lineout, earpiece and headphone paths, with mono
- * SLIM RX1 feeding the RX1/RX2 and RX5/RX6 interpolators. Targets MSM8960/APQ8064
+ * SLIM RX1 feeding the RX1/RX2 and RX5/RX6 interpolators, and capture from
+ * AMIC3 through ADC3, decimator 4 and SLIM TX7. Targets MSM8960/APQ8064
  * era devices such as the Samsung Galaxy S4 (jflte). Register protocol and power-up
  * recipes are ported from the downstream wcd9310 driver.
  *
@@ -56,6 +57,15 @@
 #define TABLA_SLIM_PGD_PORT_INT_EN0	0x30
 #define TABLA_SLIM_PGD_PORT_INT_STATUS0	0x34
 #define TABLA_SLIM_PGD_PORT_INT_SOURCE0	0x60
+
+/*
+ * TX (capture) slave ports start at port 0.  SLIM TX7 is port 6.  Each TX
+ * port has two registers selecting the ports whose channels it sends along.
+ */
+#define TABLA_TX7_PORT			6
+#define TABLA_TX7_CHANNEL		134
+#define TABLA_IFC_TX_PORT_CFG(n)	(0x040 + (n))
+#define TABLA_IFC_TX_MCH(n)		(0x100 + (n) * 4)
 
 /* Chip identification / bring-up */
 #define TABLA_A_CHIP_ID_BYTE_0		0x004
@@ -148,6 +158,19 @@
 #define TABLA_A_CDC_CONN_RX_SB_B1_CTL	0x3ae
 #define TABLA_A_CDC_CONN_RX_SB_B2_CTL	0x3af
 
+/* TX path */
+#define TABLA_A_TX_3_4_EN		0x15d
+#define TABLA_A_TX_3_4_TEST_CTL		0x162
+#define TABLA_A_CDC_TX4_VOL_CTL_GAIN	0x239
+#define TABLA_A_CDC_TX4_VOL_CTL_CFG	0x23a
+#define TABLA_A_CDC_TX4_MUX_CTL		0x23b
+#define TABLA_A_CDC_TX4_CLK_FS_CTL	0x23c
+#define TABLA_A_CDC_TX4_DMIC_CTL	0x23d
+#define TABLA_A_CDC_CLK_TX_RESET_B1_CTL	0x302
+#define TABLA_A_CDC_CLK_TX_CLK_EN_B1_CTL	0x308
+#define TABLA_A_CDC_CONN_TX_B1_CTL	0x393
+#define TABLA_A_CDC_CONN_TX_SB_B7_CTL	0x3a9
+
 #define TABLA_MCLK_RATE			12288000
 
 static int tabla_slim_status(struct slim_device *sdev,
@@ -165,6 +188,7 @@ struct tabla {
 	bool powered;
 	bool mclk_enabled;
 	bool ifc_port_enabled;
+	bool ifc_tx_port_enabled;
 };
 
 static int tabla_ifc_port_enable(struct tabla *tabla, bool enable);
@@ -498,6 +522,85 @@ static int tabla_event_hph_pa(struct snd_soc_dapm_widget *w,
 	return 0;
 }
 
+static int tabla_event_adc(struct snd_soc_dapm_widget *w,
+			   struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+
+	/* Pulse the initialisation bit around the ADC3 power up. */
+	return snd_soc_component_update_bits(component,
+			TABLA_A_TX_3_4_TEST_CTL, BIT(7),
+			event == SND_SOC_DAPM_PRE_PMU ? BIT(7) : 0);
+}
+
+/* Decimator 4, kept muted while it starts and stops. */
+static int tabla_event_dec4(struct snd_soc_dapm_widget *w,
+			    struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	unsigned int gain;
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		snd_soc_component_update_bits(component,
+					      TABLA_A_CDC_TX4_VOL_CTL_CFG,
+					      BIT(0), BIT(0));
+		snd_soc_component_update_bits(component,
+					      TABLA_A_CDC_CLK_TX_RESET_B1_CTL,
+					      BIT(w->shift), BIT(w->shift));
+		snd_soc_component_update_bits(component,
+					      TABLA_A_CDC_CLK_TX_RESET_B1_CTL,
+					      BIT(w->shift), 0);
+		/* Clear the bypass of the DC blocking high pass filter. */
+		snd_soc_component_update_bits(component,
+					      TABLA_A_CDC_TX4_MUX_CTL,
+					      BIT(3), 0);
+		break;
+	case SND_SOC_DAPM_POST_PMU:
+		/* Downstream waits this long to hide the power up noise. */
+		msleep(100);
+		/* The gain only takes effect with the decimator running. */
+		gain = snd_soc_component_read(component,
+					      TABLA_A_CDC_TX4_VOL_CTL_GAIN);
+		snd_soc_component_write(component,
+					TABLA_A_CDC_TX4_VOL_CTL_GAIN, gain);
+		snd_soc_component_update_bits(component,
+					      TABLA_A_CDC_TX4_VOL_CTL_CFG,
+					      BIT(0), 0);
+		break;
+	case SND_SOC_DAPM_PRE_PMD:
+		snd_soc_component_update_bits(component,
+					      TABLA_A_CDC_TX4_VOL_CTL_CFG,
+					      BIT(0), BIT(0));
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		snd_soc_component_update_bits(component,
+					      TABLA_A_CDC_TX4_MUX_CTL,
+					      BIT(3), BIT(3));
+		break;
+	}
+
+	return 0;
+}
+
+static const char * const dec4_mux_text[] = { "ZERO", "ADC3" };
+static const unsigned int dec4_mux_values[] = { 0, 2 };
+
+static SOC_VALUE_ENUM_SINGLE_DECL(dec4_mux_enum, TABLA_A_CDC_CONN_TX_B1_CTL,
+				  6, 0x3, dec4_mux_text, dec4_mux_values);
+
+static const char * const slim_tx7_mux_text[] = { "ZERO", "DEC4" };
+static const unsigned int slim_tx7_mux_values[] = { 0, 11 };
+
+static SOC_VALUE_ENUM_SINGLE_DECL(slim_tx7_mux_enum,
+				  TABLA_A_CDC_CONN_TX_SB_B7_CTL, 0, 0x1f,
+				  slim_tx7_mux_text, slim_tx7_mux_values);
+
+static const struct snd_kcontrol_new dec4_mux =
+	SOC_DAPM_ENUM("DEC4 MUX", dec4_mux_enum);
+static const struct snd_kcontrol_new slim_tx7_mux =
+	SOC_DAPM_ENUM("SLIM TX7 MUX", slim_tx7_mux_enum);
+
 static const char * const rx_mix1_text[] = { "ZERO", "RX1", "RX2" };
 static const unsigned int rx_mix1_values[] = { 0, 5, 6 };
 
@@ -582,6 +685,11 @@ static const struct snd_kcontrol_new tabla_snd_controls[] = {
 			  digital_gain),
 	SOC_SINGLE_S8_TLV("RX6 Digital Volume",
 			  TABLA_A_CDC_RX6_VOL_CTL_B2_CTL, -84, 40,
+			  digital_gain),
+
+	SOC_SINGLE("ADC3 Volume", TABLA_A_TX_3_4_EN, 5, 3, 0),
+	SOC_SINGLE_S8_TLV("DEC4 Volume",
+			  TABLA_A_CDC_TX4_VOL_CTL_GAIN, -84, 40,
 			  digital_gain),
 };
 
@@ -709,6 +817,22 @@ static const struct snd_soc_dapm_widget tabla_dapm_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("EAR"),
 	SND_SOC_DAPM_OUTPUT("HPHL"),
 	SND_SOC_DAPM_OUTPUT("HPHR"),
+
+	/* Capture */
+	SND_SOC_DAPM_INPUT("AMIC3"),
+	SND_SOC_DAPM_SUPPLY("ADC CLK", TABLA_A_CDC_CLK_OTHR_CTL, 1, 0,
+			    NULL, 0),
+	SND_SOC_DAPM_SUPPLY("CDC CONN", TABLA_A_CDC_CLK_OTHR_CTL, 2, 0,
+			    NULL, 0),
+	SND_SOC_DAPM_ADC_E("ADC3", NULL, TABLA_A_TX_3_4_EN, 7, 0,
+			   tabla_event_adc,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU),
+	SND_SOC_DAPM_MUX_E("DEC4 MUX", TABLA_A_CDC_CLK_TX_CLK_EN_B1_CTL, 3, 0,
+			   &dec4_mux, tabla_event_dec4,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
+			   SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_MUX("SLIM TX7 MUX", SND_SOC_NOPM, 0, 0, &slim_tx7_mux),
+	SND_SOC_DAPM_AIF_OUT("SLIM TX7", "AIF1 Capture", 0, SND_SOC_NOPM, 0, 0),
 };
 
 static const struct snd_soc_dapm_route tabla_dapm_routes[] = {
@@ -799,6 +923,15 @@ static const struct snd_soc_dapm_route tabla_dapm_routes[] = {
 	{ "LINEOUT1 DAC", NULL, "RX_BIAS" },
 	{ "LINEOUT3 DAC", NULL, "RX_BIAS" },
 
+	/* Capture */
+	{ "ADC3", NULL, "AMIC3" },
+	{ "ADC3", NULL, "ADC CLK" },
+	{ "ADC3", NULL, "CDC CLK" },
+	{ "DEC4 MUX", "ADC3", "ADC3" },
+	{ "DEC4 MUX", NULL, "CDC CONN" },
+	{ "DEC4 MUX", NULL, "CDC CLK" },
+	{ "SLIM TX7 MUX", "DEC4", "DEC4 MUX" },
+	{ "SLIM TX7", NULL, "SLIM TX7 MUX" },
 };
 
 static int tabla_component_probe(struct snd_soc_component *component)
@@ -937,23 +1070,118 @@ static int tabla_dai_set_channel_map(struct snd_soc_dai *dai,
 	return -EINVAL;
 }
 
+static int tabla_ifc_tx_port_enable(struct tabla *tabla, bool enable)
+{
+	int ret;
+
+	if (enable) {
+		/* TX7 is alone in its group. */
+		ret = regmap_write(tabla->ifc_regmap,
+				   TABLA_IFC_TX_MCH(TABLA_TX7_PORT),
+				   BIT(TABLA_TX7_PORT));
+		if (ret)
+			return ret;
+		ret = regmap_write(tabla->ifc_regmap,
+				   TABLA_IFC_TX_MCH(TABLA_TX7_PORT) + 1, 0);
+		if (ret)
+			return ret;
+	}
+
+	return regmap_write(tabla->ifc_regmap,
+			    TABLA_IFC_TX_PORT_CFG(TABLA_TX7_PORT),
+			    enable ? TABLA_IFC_PORT_WM_ENABLE : 0);
+}
+
+static int tabla_tx_dai_hw_params(struct snd_pcm_substream *substream,
+				  struct snd_pcm_hw_params *params,
+				  struct snd_soc_dai *dai)
+{
+	struct tabla *tabla = dev_get_drvdata(dai->dev);
+
+	if (params_rate(params) != 48000 || params_channels(params) != 1 ||
+	    params_format(params) != SNDRV_PCM_FORMAT_S16_LE)
+		return -EINVAL;
+
+	return regmap_update_bits(tabla->regmap, TABLA_A_CDC_TX4_CLK_FS_CTL,
+				  0x07, 0x03);
+}
+
+static int tabla_tx_dai_trigger(struct snd_pcm_substream *substream, int cmd,
+				struct snd_soc_dai *dai)
+{
+	struct tabla *tabla = dev_get_drvdata(dai->dev);
+	bool enable;
+	int ret;
+
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+		enable = true;
+		break;
+	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
+		enable = false;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (tabla->ifc_tx_port_enabled == enable)
+		return 0;
+	ret = tabla_ifc_tx_port_enable(tabla, enable);
+	if (!ret)
+		tabla->ifc_tx_port_enabled = enable;
+	return ret;
+}
+
+static int tabla_tx_dai_set_channel_map(struct snd_soc_dai *dai,
+					unsigned int tx_num,
+					const unsigned int *tx_slot,
+					unsigned int rx_num,
+					const unsigned int *rx_slot)
+{
+	if (rx_num || tx_num != 1 || !tx_slot)
+		return -EINVAL;
+	return tx_slot[0] == TABLA_TX7_CHANNEL ? 0 : -EINVAL;
+}
+
+static const struct snd_soc_dai_ops tabla_tx_dai_ops = {
+	.hw_params	= tabla_tx_dai_hw_params,
+	.trigger	= tabla_tx_dai_trigger,
+	.set_channel_map = tabla_tx_dai_set_channel_map,
+};
+
 static const struct snd_soc_dai_ops tabla_dai_ops = {
 	.hw_params	= tabla_dai_hw_params,
 	.trigger	= tabla_dai_trigger,
 	.set_channel_map = tabla_dai_set_channel_map,
 };
 
-static struct snd_soc_dai_driver tabla_dai = {
-	.name = "tabla_rx1",
-	.playback = {
-		.stream_name = "AIF1 Playback",
-		.rates = SNDRV_PCM_RATE_48000,
-		.formats = SNDRV_PCM_FMTBIT_S16_LE,
-		.channels_min = 1,
-		.channels_max = 2,
+static struct snd_soc_dai_driver tabla_dais[] = {
+	{
+		.name = "tabla_rx1",
+		.playback = {
+			.stream_name = "AIF1 Playback",
+			.rates = SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+			.channels_min = 1,
+			.channels_max = 2,
+		},
+		.ops = &tabla_dai_ops,
 	},
-	.ops = &tabla_dai_ops,
+	{
+		.name = "tabla_tx7",
+		.capture = {
+			.stream_name = "AIF1 Capture",
+			.rates = SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+			.channels_min = 1,
+			.channels_max = 1,
+		},
+		.ops = &tabla_tx_dai_ops,
+	},
 };
+
 static int tabla_bring_up(struct regmap *regmap)
 {
 	int ret;
@@ -1113,6 +1341,24 @@ static int tabla_init_regs(struct regmap *regmap)
 	if (ret)
 		return ret;
 	ret = regmap_write(regmap, TABLA_A_CDC_CONN_RX_SB_B2_CTL, 0xaa);
+	if (ret)
+		return ret;
+
+	/* Capture: ADC3 into DEC4 into SLIM TX7, with 16-bit samples. */
+	ret = regmap_update_bits(regmap, TABLA_A_CDC_CONN_TX_B1_CTL,
+				 0xc0, 0x80);
+	if (ret)
+		return ret;
+	ret = regmap_update_bits(regmap, TABLA_A_CDC_CONN_TX_SB_B7_CTL,
+				 0x7f, 0x4b);
+	if (ret)
+		return ret;
+	ret = regmap_update_bits(regmap, TABLA_A_CDC_TX4_DMIC_CTL,
+				 BIT(0), BIT(0));
+	if (ret)
+		return ret;
+	/* The analog gain Android uses for this microphone. */
+	ret = regmap_update_bits(regmap, TABLA_A_TX_3_4_EN, 0x60, 0x60);
 	if (ret)
 		return ret;
 
@@ -1287,7 +1533,8 @@ static int tabla_slim_init(struct slim_device *sdev,
 		return dev_err_probe(dev, ret, "codec init failed\n");
 
 	ret = devm_snd_soc_register_component(dev, &tabla_component_driver,
-					      &tabla_dai, 1);
+					      tabla_dais,
+					      ARRAY_SIZE(tabla_dais));
 	if (ret)
 		return dev_err_probe(dev, ret, "component register failed\n");
 
