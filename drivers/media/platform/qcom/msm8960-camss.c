@@ -74,6 +74,9 @@
 #define VFE_XBAR_SRC_RDI0				0xa1
 #define VFE_XBAR_SRC_RDI1				0xc1
 #define VFE_XBAR_SRC_RDI2				0xe1
+/* Seven write masters with identical register blocks. */
+#define VFE_WM_COUNT					7
+#define VFE_WM_CFG(n)					(0x4c + 0x18 * (n))
 #define VFE_WM2_IMAGE_SIZE				0x8c
 #define VFE_WM2_BUFFER_CFG				0x90
 #define VFE_WM3_IMAGE_SIZE				0xa4
@@ -449,7 +452,7 @@ static void camss_vfe_program_buffers(struct camss *cam, int slot, int chroma_sl
 static int camss_vfe_config(struct camss *cam)
 {
 	void __iomem *b = cam->vfe;
-	int i;
+	int i, wm;
 
 	writel(0, b + VFE_IRQ_MASK_0);
 	writel(0, b + VFE_IRQ_MASK_1);
@@ -460,6 +463,14 @@ static int camss_vfe_config(struct camss *cam)
 		usleep_range(CAMSS_RESET_POLL_MIN_US, CAMSS_RESET_POLL_MAX_US);
 	}
 	writel(VFE_RESET_DONE_MASK, b + VFE_IRQ_CLEAR_1);
+
+	/*
+	 * The global reset leaves the write masters as they were. One left
+	 * enabled by an earlier stream would keep its old buffer address and
+	 * FIFO space, so disable them all before setting up this stream.
+	 */
+	for (wm = 0; wm < VFE_WM_COUNT; wm++)
+		writel(0, b + VFE_WM_CFG(wm));
 
 	writel(VFE_IRQ_ALL, b + VFE_IRQ_CLEAR_0);
 	writel(VFE_IRQ_ALL, b + VFE_IRQ_CLEAR_1);
