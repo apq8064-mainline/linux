@@ -22,8 +22,12 @@ properties:
       - description: VFE registers
       - description: CSI registers
 
+  interrupts:
+    items:
+      - description: VFE interrupt
+
   clocks:
-    maxItems: 15
+    maxItems: 19
 
   clock-names:
     items:
@@ -42,6 +46,10 @@ properties:
       - const: csi_rdi2
       - const: csiphy_timer_src
       - const: csiphy_timer
+      - const: csi1
+      - const: csi1_src
+      - const: csi1_phy
+      - const: csiphy1_timer
 
   resets:
     items:
@@ -49,17 +57,42 @@ properties:
       - description: VFE CSI reset
       - description: CSI0 reset
       - description: CSIPHY0 reset
+      - description: CSI1 reset
+      - description: CSIPHY1 reset
+
+  vdda-supply:
+    description: Analog supply of the CSI-2 receivers
 
   port:
-    $ref: /schemas/graph.yaml#/properties/port
-    description: CSI-2 input connected to the camera module.
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    description: CSI-2 inputs connected to the cameras.
+    unevaluatedProperties: false
+
+    properties:
+      "#address-cells":
+        const: 1
+
+      "#size-cells":
+        const: 0
+
+      endpoint@0:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+        description: Rear camera, on the first receiver
+
+      endpoint@1:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+        description: Front camera, on the second receiver
 
 required:
   - compatible
   - reg
+  - interrupts
   - clocks
   - clock-names
   - resets
+  - vdda-supply
   - port
 
 additionalProperties: false
