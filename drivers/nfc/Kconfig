@@ -60,6 +60,18 @@ config NFC_VIRTUAL_NCI
 
 	  If unsure, say N.
 
+config NFC_BCM2079X
+	tristate "Broadcom BCM2079x NFC driver"
+	depends on NFC_NCI && I2C
+	help
+	  Support for Broadcom BCM2079x NFC controllers, such as the BCM20791,
+	  connected over I2C.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called bcm2079x.
+
+	  If unsure, say N.
+
 source "drivers/nfc/fdp/Kconfig"
 source "drivers/nfc/pn544/Kconfig"
 source "drivers/nfc/pn533/Kconfig"
