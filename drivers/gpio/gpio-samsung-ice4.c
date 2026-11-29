@@ -629,6 +629,8 @@ static struct platform_driver samsung_ice4_driver = {
 	.driver = {
 		.name = "gpio-samsung-ice4",
 		.of_match_table = samsung_ice4_of_match,
+		/* Loading the firmware takes seconds. */
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 };
 module_platform_driver(samsung_ice4_driver);
