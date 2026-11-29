@@ -169,6 +169,16 @@ config VIDEO_IMX214
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx214.
 
+config VIDEO_S5K6B2YX
+	tristate "Samsung S5K6B2YX front camera"
+	depends on GPIOLIB && OF
+	select V4L2_FWNODE
+	help
+	  V4L2 sensor driver for the Samsung S5K6B2YX front camera.
+	  Supports its 1936x1090 single-lane RAW10 normal mode, with
+	  manual exposure and analogue gain controls. The vision
+	  mode is not supported.
+
 config VIDEO_M10MO
 	tristate "Fujitsu M10MO ISP sensor support"
 	depends on I2C
