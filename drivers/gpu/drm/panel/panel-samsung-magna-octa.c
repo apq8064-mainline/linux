@@ -12,6 +12,7 @@
 #include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/string.h>
 #include <video/mipi_display.h>
 
 #include <drm/drm_mipi_dsi.h>
@@ -28,6 +29,13 @@ enum magna_octa_revision {
 	MAGNA_OCTA_REV_DEFAULT_REVF,
 };
 
+/* The brightness commands an LSI controller is sent. */
+struct magna_octa_lsi_state {
+	u8 aor[MAGNA_OCTA_DIMMING_CMD_MAX];
+	u8 elvss[MAGNA_OCTA_DIMMING_CMD_MAX];
+	u8 gamma[MAGNA_OCTA_GAMMA_LEN + 1];
+};
+
 struct magna_octa {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
@@ -38,6 +46,12 @@ struct magna_octa {
 	unsigned int candela;
 	u8 mtp[MAGNA_OCTA_MTP_LEN];
 	struct magna_octa_dimming dimming;
+	/* The controller the board reports, and the one it is driven as. */
+	enum magna_octa_controller board_controller;
+	enum magna_octa_controller controller;
+	/* What an LSI controller holds, if lsi_configured is set. */
+	struct magna_octa_lsi_state lsi_state;
+	bool lsi_configured;
 	bool prepared;
 	bool dimming_ready;
 	bool sleeping;
@@ -106,6 +120,19 @@ static const u8 magna_soft_reset[] = { 0x01 };
 
 static const u8 magna_gamma_update[] = {
 	0xF7, 0x01,
+};
+
+static const u8 lsi_gamma_update[] = {
+	0xF7, 0x03, 0x00,
+};
+
+/* Automatic current limiting: configured, and then left off. */
+static const u8 lsi_acl_setup[] = {
+	0xB5, 0x03, 0x99, 0x35,
+};
+
+static const u8 lsi_acl_off[] = {
+	0x55, 0x00,
 };
 
 static int magna_octa_read_panel_id(struct magna_octa *ctx, u8 *id1, u8 *id2,
@@ -222,6 +249,21 @@ static int magna_octa_read_magna_mtp(struct magna_octa *ctx)
 	return 0;
 }
 
+static int magna_octa_load_dimming(struct magna_octa *ctx,
+				   enum magna_octa_controller controller)
+{
+	int ret;
+
+	ret = magna_octa_dimming_init(&ctx->dimming, controller,
+				      ctx->panel_id & 0xff, ctx->mtp);
+	if (ret < 0)
+		return ret;
+
+	ctx->controller = controller;
+
+	return 0;
+}
+
 static int magna_octa_prepare_revf_dimming(struct magna_octa *ctx)
 {
 	int ret;
@@ -236,14 +278,99 @@ static int magna_octa_prepare_revf_dimming(struct magna_octa *ctx)
 	if (ret < 0)
 		return ret;
 
-	ret = magna_octa_dimming_init(&ctx->dimming,
-				      MAGNA_OCTA_CONTROLLER_MAGNA,
-				      ctx->panel_id & 0xff, ctx->mtp);
+	ret = magna_octa_load_dimming(ctx, ctx->board_controller);
+	if (ret == -EOPNOTSUPP) {
+		dev_warn(&ctx->dsi->dev,
+			 "unsupported LSI revision, driving it as Magna\n");
+		ret = magna_octa_load_dimming(ctx, MAGNA_OCTA_CONTROLLER_MAGNA);
+	}
 	if (ret < 0)
 		return dev_err_probe(&ctx->dsi->dev, ret,
 				     "failed to set up dimming\n");
 
+	dev_info(&ctx->dsi->dev, "brightness controller: %s\n",
+		 ctx->controller == MAGNA_OCTA_CONTROLLER_LSI ? "LSI" :
+								"Magna");
 	ctx->dimming_ready = true;
+
+	return 0;
+}
+
+/*
+ * Each command takes two frames to send in video mode, so only send what
+ * changes. As with Samsung's driver, the F0 command level stays unlocked and
+ * automatic current limiting is only set up once.
+ */
+static int magna_octa_write_lsi_brightness(struct magna_octa *ctx)
+{
+	struct magna_octa_lsi_state next = { .gamma = { 0xCA } };
+	bool configured = ctx->lsi_configured;
+	size_t aor_len, elvss_len;
+	int ret;
+
+	aor_len = magna_octa_dimming_aor_cmd(&ctx->dimming, ctx->candela,
+					     next.aor);
+	elvss_len = magna_octa_dimming_elvss_cmd(&ctx->dimming, ctx->candela,
+						 next.elvss);
+	magna_octa_dimming_gamma(&ctx->dimming, ctx->candela, &next.gamma[1]);
+
+	if (configured && !memcmp(&next, &ctx->lsi_state, sizeof(next)))
+		return 0;
+
+	/* Until every write succeeds, the controller's state is unknown. */
+	ctx->lsi_configured = false;
+
+	if (!configured) {
+		ret = magna_octa_write_buffer(ctx, magna_test_key_on1,
+					      sizeof(magna_test_key_on1),
+					      "brightness key on1");
+		if (ret < 0)
+			return ret;
+	}
+
+	if (!configured ||
+	    memcmp(next.aor, ctx->lsi_state.aor, sizeof(next.aor))) {
+		ret = magna_octa_write_buffer(ctx, next.aor, aor_len,
+					      "AOR value");
+		if (ret < 0)
+			return ret;
+	}
+
+	if (!configured ||
+	    memcmp(next.elvss, ctx->lsi_state.elvss, sizeof(next.elvss))) {
+		ret = magna_octa_write_buffer(ctx, next.elvss, elvss_len,
+					      "ELVSS value");
+		if (ret < 0)
+			return ret;
+	}
+
+	if (!configured) {
+		ret = magna_octa_write_buffer(ctx, lsi_acl_setup,
+					      sizeof(lsi_acl_setup),
+					      "ACL setup");
+		if (ret < 0)
+			return ret;
+
+		ret = magna_octa_write_buffer(ctx, lsi_acl_off,
+					      sizeof(lsi_acl_off), "ACL off");
+		if (ret < 0)
+			return ret;
+	}
+
+	/* The update command also applies a new AOR or ELVSS value. */
+	ret = magna_octa_write_buffer(ctx, next.gamma, sizeof(next.gamma),
+				      "generated gamma");
+	if (ret < 0)
+		return ret;
+
+	ret = magna_octa_write_buffer(ctx, lsi_gamma_update,
+				      sizeof(lsi_gamma_update),
+				      "gamma update");
+	if (ret < 0)
+		return ret;
+
+	ctx->lsi_state = next;
+	ctx->lsi_configured = true;
 
 	return 0;
 }
@@ -321,8 +448,12 @@ static int magna_octa_push_brightness(struct magna_octa *ctx)
 	if (!ctx->prepared)
 		return 0;
 
-	if (ctx->revision == MAGNA_OCTA_REV_DEFAULT_REVF)
+	if (ctx->revision == MAGNA_OCTA_REV_DEFAULT_REVF) {
+		if (ctx->controller == MAGNA_OCTA_CONTROLLER_LSI)
+			return magna_octa_write_lsi_brightness(ctx);
+
 		return magna_octa_write_revf_brightness(ctx);
+	}
 
 	ret = mipi_dsi_dcs_write(dsi, MIPI_DCS_WRITE_CONTROL_DISPLAY,
 				 (u8[]){ 0x20 }, 1);
@@ -417,6 +548,7 @@ static int magna_octa_prepare(struct drm_panel *panel)
 	ctx->sleeping = false;
 	ctx->prepared = true;
 	msleep(120);
+	ctx->lsi_configured = false;
 
 	return 0;
 }
@@ -434,6 +566,7 @@ static int magna_octa_enable(struct drm_panel *panel)
 
 		ctx->sleeping = false;
 		msleep(120);
+		ctx->lsi_configured = false;
 	}
 
 	ret = mipi_dsi_dcs_set_display_on(ctx->dsi);
@@ -509,6 +642,34 @@ static const struct drm_panel_funcs magna_octa_panel_funcs = {
 	.get_modes = magna_octa_get_modes,
 };
 
+static int magna_octa_detect_controller(struct magna_octa *ctx,
+					struct device *dev)
+{
+	struct gpio_desc *id_gpio;
+	int value;
+
+	id_gpio = devm_gpiod_get_optional(dev, "samsung,controller-id",
+					  GPIOD_IN);
+	if (IS_ERR(id_gpio))
+		return dev_err_probe(dev, PTR_ERR(id_gpio),
+				     "failed to get the controller ID GPIO\n");
+
+	/* Without the pin, assume Magna. */
+	ctx->board_controller = MAGNA_OCTA_CONTROLLER_MAGNA;
+	if (!id_gpio)
+		return 0;
+
+	value = gpiod_get_value_cansleep(id_gpio);
+	if (value < 0)
+		return dev_err_probe(dev, value,
+				     "failed to read the controller ID GPIO\n");
+
+	if (value)
+		ctx->board_controller = MAGNA_OCTA_CONTROLLER_LSI;
+
+	return 0;
+}
+
 static int magna_octa_probe(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
@@ -532,6 +693,10 @@ static int magna_octa_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get optional reset GPIO\n");
+
+	ret = magna_octa_detect_controller(ctx, dev);
+	if (ret < 0)
+		return ret;
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
