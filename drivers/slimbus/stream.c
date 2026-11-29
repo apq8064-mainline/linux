@@ -272,6 +272,7 @@ static int slim_mgr_stream_prepare(struct slim_stream_runtime *rt,
 	rt->rate = cfg->rate;
 	rt->bps = cfg->bps;
 	rt->direction = cfg->direction;
+	rt->mgr_port = cfg->mgr_port;
 
 	if (cfg->rate % ctrl->a_framer->superfreq) {
 		/*
@@ -333,7 +334,7 @@ static int slim_mgr_stream_prepare(struct slim_stream_runtime *rt,
 	 * to the channel reconfiguration.
 	 */
 	for (i = 0; i < num_ports; i++) {
-		ret = slim_connect_mgr_port(rt, &rt->ports[i], i);
+		ret = slim_connect_mgr_port(rt, &rt->ports[i], rt->mgr_port + i);
 		if (ret)
 			goto err_unprepare;
 		connected++;
@@ -343,7 +344,7 @@ static int slim_mgr_stream_prepare(struct slim_stream_runtime *rt,
 
 err_unprepare:
 	while (connected--)
-		slim_disconnect_mgr_port(rt, connected);
+		slim_disconnect_mgr_port(rt, rt->mgr_port + connected);
 	mutex_lock(&ctrl->lock);
 	for (i = 0; i < num_ports; i++) {
 		if (rt->ports[i].ch.id >= 0 &&
@@ -450,7 +451,7 @@ static int slim_mgr_stream_unprepare(struct slim_stream_runtime *stream)
 			if (!ret)
 				ret = err;
 		}
-		err = slim_disconnect_mgr_port(stream, i);
+		err = slim_disconnect_mgr_port(stream, stream->mgr_port + i);
 		if (err && !ret)
 			ret = err;
 	}

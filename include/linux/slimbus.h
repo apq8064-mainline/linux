@@ -135,6 +135,8 @@ struct slim_val_inf {
  * @port_mask: port mask of ports to use for this stream
  * @direction: direction of the stream, SNDRV_PCM_STREAM_PLAYBACK
  *	or SNDRV_PCM_STREAM_CAPTURE.
+ * @mgr_port: first manager data port of the stream, which uses one port for
+ *	each channel. Only for controllers with local manager data ports.
  */
 struct slim_stream_config {
 	unsigned int rate;
@@ -145,6 +147,7 @@ struct slim_stream_config {
 	/* Max 32 ports per device */
 	unsigned long port_mask;
 	int direction;
+	unsigned int mgr_port;
 };
 
 /*

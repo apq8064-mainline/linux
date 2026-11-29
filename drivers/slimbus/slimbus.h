@@ -381,6 +381,7 @@ struct slim_port {
  * @ratem: rate multipler which is super frame rate/data rate
  * @num_ports: number of ports
  * @ports: pointer to instance of ports
+ * @mgr_port: first manager data port used by the stream
  * @node: list head for stream associated with slim device.
  */
 struct slim_stream_runtime {
@@ -393,6 +394,7 @@ struct slim_stream_runtime {
 	unsigned int ratem;
 	int num_ports;
 	struct slim_port *ports;
+	unsigned int mgr_port;
 	struct list_head node;
 };
 
