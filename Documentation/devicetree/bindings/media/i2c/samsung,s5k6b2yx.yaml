@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/samsung,s5k6b2yx.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S5K6B2YX raw image sensor
+
+maintainers:
+  - Alexandre MINETTE <contact@alex-min.fr>
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    const: samsung,s5k6b2yx
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+    description: 24 MHz external clock
+
+  clock-names:
+    items:
+      - const: mclk
+
+  vddio-supply:
+    description: 1.8 V I/O and digital supply
+
+  ana-enable-gpios:
+    maxItems: 1
+    description: Enables the analog supply
+
+  reset-gpios:
+    maxItems: 1
+
+  standby-gpios:
+    maxItems: 1
+    description: Standby input of the unsupported low power vision mode
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    additionalProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        properties:
+          data-lanes:
+            items:
+              - const: 1
+
+        required:
+          - data-lanes
+          - link-frequencies
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - clock-names
+  - vddio-supply
+  - ana-enable-gpios
+  - reset-gpios
+  - standby-gpios
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera@35 {
+            compatible = "samsung,s5k6b2yx";
+            reg = <0x35>;
+            clocks = <&clock 0>;
+            clock-names = "mclk";
+            vddio-supply = <&ldo21>;
+            ana-enable-gpios = <&gpio 26 GPIO_ACTIVE_HIGH>;
+            reset-gpios = <&gpio 23 GPIO_ACTIVE_LOW>;
+            standby-gpios = <&gpio 17 GPIO_ACTIVE_HIGH>;
+            rotation = <90>;
+            orientation = <0>;
+
+            port {
+                endpoint {
+                    remote-endpoint = <&camss_front_ep>;
+                    data-lanes = <1>;
+                    link-frequencies = /bits/ 64 <366000000>;
+                };
+            };
+        };
+    };
