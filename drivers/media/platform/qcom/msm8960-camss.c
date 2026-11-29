@@ -16,6 +16,7 @@
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/reset.h>
+#include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 
@@ -228,6 +229,7 @@ struct camss {
 	void __iomem *ispif;
 	void __iomem *vfe;
 	void __iomem *mmcc;
+	struct regulator *vdda;
 	struct clk_bulk_data *clks;
 	int nclks;
 
@@ -301,17 +303,31 @@ static int camss_clks_on(struct camss *cam)
 
 	if (cam->clks_on)
 		return 0;
+	ret = regulator_enable(cam->vdda);
+	if (ret)
+		return dev_err_probe(cam->dev, ret, "receiver analog supply enable\n");
 	ret = clk_bulk_prepare_enable(cam->nclks, cam->clks);
-	if (!ret)
-		cam->clks_on = true;
-	return ret;
+	if (ret) {
+		int err = regulator_disable(cam->vdda);
+
+		if (err)
+			dev_err(cam->dev, "receiver analog supply disable failed: %d\n", err);
+		return ret;
+	}
+	cam->clks_on = true;
+	return 0;
 }
 
 static void camss_clks_off(struct camss *cam)
 {
+	int ret;
+
 	if (!cam->clks_on)
 		return;
 	clk_bulk_disable_unprepare(cam->nclks, cam->clks);
+	ret = regulator_disable(cam->vdda);
+	if (ret)
+		dev_err(cam->dev, "receiver analog supply disable failed: %d\n", ret);
 	cam->clks_on = false;
 }
 
@@ -1030,6 +1046,9 @@ static int camss_probe(struct platform_device *pdev)
 	if (!cam)
 		return -ENOMEM;
 	cam->dev = dev;
+	cam->vdda = devm_regulator_get(dev, "vdda");
+	if (IS_ERR(cam->vdda))
+		return dev_err_probe(dev, PTR_ERR(cam->vdda), "receiver analog supply\n");
 	platform_set_drvdata(pdev, cam);
 	mutex_init(&cam->lock);
 	spin_lock_init(&cam->buf_lock);
