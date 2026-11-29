@@ -43,7 +43,8 @@ struct magna_octa {
 	u32 panel_id;
 	struct backlight_device *backlight;
 	u16 brightness;
-	unsigned int candela;
+	/* In mcd/m2, for a panel driven with smart dimming. */
+	u32 luminance;
 	u8 mtp[MAGNA_OCTA_MTP_LEN];
 	struct magna_octa_dimming dimming;
 	/* The controller the board reports, and the one it is driven as. */
@@ -308,11 +309,11 @@ static int magna_octa_write_lsi_brightness(struct magna_octa *ctx)
 	size_t aor_len, elvss_len;
 	int ret;
 
-	aor_len = magna_octa_dimming_aor_cmd(&ctx->dimming, ctx->candela,
+	aor_len = magna_octa_dimming_aor_cmd(&ctx->dimming, ctx->luminance,
 					     next.aor);
-	elvss_len = magna_octa_dimming_elvss_cmd(&ctx->dimming, ctx->candela,
+	elvss_len = magna_octa_dimming_elvss_cmd(&ctx->dimming, ctx->luminance,
 						 next.elvss);
-	magna_octa_dimming_gamma(&ctx->dimming, ctx->candela, &next.gamma[1]);
+	magna_octa_dimming_gamma(&ctx->dimming, ctx->luminance, &next.gamma[1]);
 
 	if (configured && !memcmp(&next, &ctx->lsi_state, sizeof(next)))
 		return 0;
@@ -381,14 +382,14 @@ static int magna_octa_write_revf_brightness(struct magna_octa *ctx)
 	u8 aor[MAGNA_OCTA_DIMMING_CMD_MAX];
 	u8 elvss[MAGNA_OCTA_DIMMING_CMD_MAX];
 	u8 gamma[MAGNA_OCTA_GAMMA_LEN + 1] = { 0xCA };
-	u8 ctrl = ctx->brightness >= 128 ? 0xA0 : 0x00;
+	u8 ctrl = magna_octa_dimming_ctrl(ctx->luminance);
 	size_t aor_len, elvss_len;
 	int ret;
 
-	aor_len = magna_octa_dimming_aor_cmd(&ctx->dimming, ctx->candela, aor);
-	elvss_len = magna_octa_dimming_elvss_cmd(&ctx->dimming, ctx->candela,
+	aor_len = magna_octa_dimming_aor_cmd(&ctx->dimming, ctx->luminance, aor);
+	elvss_len = magna_octa_dimming_elvss_cmd(&ctx->dimming, ctx->luminance,
 						 elvss);
-	magna_octa_dimming_gamma(&ctx->dimming, ctx->candela, &gamma[1]);
+	magna_octa_dimming_gamma(&ctx->dimming, ctx->luminance, &gamma[1]);
 
 	ret = magna_octa_write_buffer(ctx, magna_test_key_on1,
 				      sizeof(magna_test_key_on1),
@@ -461,7 +462,8 @@ static int magna_octa_push_brightness(struct magna_octa *ctx)
 		return dev_err_probe(&dsi->dev, ret,
 				     "failed to enable brightness control\n");
 
-	ret = mipi_dsi_dcs_set_display_brightness(dsi, ctx->brightness);
+	ret = mipi_dsi_dcs_set_display_brightness(dsi,
+		magna_octa_dimming_dcs_brightness(ctx->brightness));
 	if (ret < 0)
 		return dev_err_probe(&dsi->dev, ret,
 				     "failed to set display brightness\n");
@@ -474,7 +476,7 @@ static int magna_octa_bl_update_status(struct backlight_device *bl)
 	struct magna_octa *ctx = bl_get_data(bl);
 
 	ctx->brightness = backlight_get_brightness(bl);
-	ctx->candela = magna_octa_dimming_candela(ctx->brightness);
+	ctx->luminance = magna_octa_dimming_luminance(ctx->brightness);
 
 	return magna_octa_push_brightness(ctx);
 }
@@ -676,8 +678,10 @@ static int magna_octa_probe(struct mipi_dsi_device *dsi)
 	struct magna_octa *ctx;
 	struct backlight_properties bl_props = {
 		.type = BACKLIGHT_RAW,
-		.brightness = 255,
-		.max_brightness = 255,
+		.brightness = MAGNA_OCTA_BRIGHTNESS_MAX,
+		.max_brightness = MAGNA_OCTA_BRIGHTNESS_MAX,
+		/* The driver's own curve is made to be used as it is. */
+		.scale = BACKLIGHT_SCALE_NON_LINEAR,
 	};
 	int ret;
 
@@ -687,8 +691,8 @@ static int magna_octa_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
 
-	ctx->brightness = 255;
-	ctx->candela = magna_octa_dimming_candela(ctx->brightness);
+	ctx->brightness = MAGNA_OCTA_BRIGHTNESS_MAX;
+	ctx->luminance = magna_octa_dimming_luminance(ctx->brightness);
 	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),

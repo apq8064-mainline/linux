@@ -16,6 +16,9 @@
 /* Parameters of the gamma register 0xCA. */
 #define MAGNA_OCTA_GAMMA_LEN		33
 
+/* The highest backlight brightness. */
+#define MAGNA_OCTA_BRIGHTNESS_MAX	1023
+
 /* The longest AOR or ELVSS command, including its register byte. */
 #define MAGNA_OCTA_DIMMING_CMD_MAX	17
 
@@ -52,22 +55,32 @@ int magna_octa_dimming_init(struct magna_octa_dimming *dim,
 			    enum magna_octa_controller controller, u8 id3,
 			    const u8 mtp[MAGNA_OCTA_MTP_LEN]);
 
-/* The luminance, in cd/m2, for a backlight brightness from 0 to 255. */
-unsigned int magna_octa_dimming_candela(unsigned int brightness);
+/*
+ * The luminance, in mcd/m2, for a backlight brightness: 10 to 300 cd/m2, in
+ * steps which all look alike.
+ */
+u32 magna_octa_dimming_luminance(unsigned int brightness);
 
+/* For a panel which takes the standard DCS brightness command instead. */
+u8 magna_octa_dimming_dcs_brightness(unsigned int brightness);
+
+/* The control display register of a Magna controller. */
+u8 magna_octa_dimming_ctrl(u32 luminance);
+
+/* The calibrated luminances, in cd/m2. */
 unsigned int magna_octa_dimming_level_count(void);
 unsigned int magna_octa_dimming_level_candela(unsigned int level);
 
+/* @luminance is in mcd/m2, here and below. */
 void magna_octa_dimming_gamma(const struct magna_octa_dimming *dim,
-			      unsigned int candela,
-			      u8 gamma[MAGNA_OCTA_GAMMA_LEN]);
+			      u32 luminance, u8 gamma[MAGNA_OCTA_GAMMA_LEN]);
 
 /* These write a whole command to @cmd and return its length. */
 size_t magna_octa_dimming_aor_cmd(const struct magna_octa_dimming *dim,
-				  unsigned int candela,
+				  u32 luminance,
 				  u8 cmd[MAGNA_OCTA_DIMMING_CMD_MAX]);
 size_t magna_octa_dimming_elvss_cmd(const struct magna_octa_dimming *dim,
-				    unsigned int candela,
+				    u32 luminance,
 				    u8 cmd[MAGNA_OCTA_DIMMING_CMD_MAX]);
 
 #endif

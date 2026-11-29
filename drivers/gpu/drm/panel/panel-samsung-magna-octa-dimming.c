@@ -14,6 +14,16 @@
  * point, the gray level at which a nominal 300 cd/m2 gamma 2.2 panel emits
  * the wanted light, and encode the voltage of that gray level back into
  * register values. Samsung's hand-tuned corrections are applied on top.
+ *
+ * That is calibrated for 54 luminances. Between two of them we interpolate
+ * the register values. Where the way AOR is used changes between the two,
+ * both ends have to use it the same way: the upper level's, with its gamma
+ * curve scaled down to stand in for the lower one.
+ *
+ * Where the gamma curve does the dimming, one step of the V255 registers
+ * changes the light by about 1.5 %, which is a lot more than one step of the
+ * backlight. There they are rounded up, and AOR, which is much finer, takes
+ * away the light that is too much.
  */
 
 #include <linux/bitops.h>
@@ -27,6 +37,7 @@
 #include "panel-samsung-magna-octa-dimming.h"
 #include "panel-samsung-magna-octa-dimming-data.h"
 
+#define MIN_CANDELA		10
 #define MAX_CANDELA		300
 /* Reference voltage, 6.3 V in 10.22 fixed point. */
 #define VREF			26424115
@@ -75,28 +86,19 @@ struct magna_octa_dimming_variant {
 	 */
 	bool v3_from_vref;
 	void (*target)(unsigned int candela, struct gamma_target *target);
-	size_t (*aor_cmd)(unsigned int candela, u8 *cmd);
+	size_t (*aor_cmd)(unsigned int candela, u16 off_time, u16 extra,
+			  u8 *cmd);
 	size_t (*elvss_cmd)(unsigned int candela, u8 *cmd);
 };
 
 /* The built-in luminance levels, in cd/m2. */
 static const u16 level_candela[] = {
-	10, 11, 12, 13, 14, 15, 16, 17, 19, 20,
+	MIN_CANDELA, 11, 12, 13, 14, 15, 16, 17, 19, 20,
 	21, 22, 24, 25, 27, 29, 30, 32, 34, 37,
 	39, 41, 44, 47, 50, 53, 56, 60, 64, 68,
 	72, 77, 82, 87, 93, 98, 105, 111, 119, 126,
 	134, 143, 152, 162, 172, 183, 195, 207, 220, 234,
 	249, 265, 282, MAX_CANDELA,
-};
-
-/* The highest backlight brightness that selects each level. */
-static const u8 level_brightness[ARRAY_SIZE(level_candela)] = {
-	10, 11, 12, 13, 14, 15, 16, 18, 19, 20,
-	21, 23, 24, 26, 28, 29, 31, 32, 36, 38,
-	40, 43, 46, 49, 52, 55, 59, 63, 67, 71,
-	76, 81, 86, 92, 97, 104, 110, 118, 125, 133,
-	142, 149, 161, 171, 182, 194, 206, 219, 232, 248,
-	249, 251, 253, 255,
 };
 
 unsigned int magna_octa_dimming_level_count(void)
@@ -119,17 +121,6 @@ static unsigned int candela_to_level(unsigned int candela)
 			break;
 
 	return level;
-}
-
-unsigned int magna_octa_dimming_candela(unsigned int brightness)
-{
-	unsigned int level;
-
-	for (level = 0; level < ARRAY_SIZE(level_candela) - 1; level++)
-		if (brightness <= level_brightness[level])
-			break;
-
-	return level_candela[level];
 }
 
 /*
@@ -157,22 +148,15 @@ static u64 log2_q30(u32 x)
 	return result;
 }
 
-/* top * (gray / 255) ^ (exponent / 100), rounded. */
-static u32 power_curve(unsigned int gray, unsigned int exponent, u32 top)
+/* top * 2 ^ -power, rounded, for a power with 30 fraction bits. */
+static u32 scale_down(u32 top, u64 power)
 {
 	/* 2 ^ -(1 / 2), then the square root of each previous value. */
 	u64 root = int_sqrt64(1ULL << 61);
 	/* 1.0 with 31 fraction bits. */
 	u64 factor = 1ULL << 31;
-	u64 power;
 	unsigned int shift;
 	int bit;
-
-	if (!gray)
-		return 0;
-
-	/* The result is top * 2 ^ -power. */
-	power = div_u64((log2_q30(255) - log2_q30(gray)) * exponent, 100);
 
 	for (bit = 29; bit >= 0; bit--) {
 		if (power & (1U << bit))
@@ -183,6 +167,53 @@ static u32 power_curve(unsigned int gray, unsigned int exponent, u32 top)
 	shift = 31 + (power >> 30);
 
 	return (top * factor + (1ULL << (shift - 1))) >> shift;
+}
+
+/* top * (gray / 255) ^ (exponent / 100), rounded. */
+static u32 power_curve(unsigned int gray, unsigned int exponent, u32 top)
+{
+	if (!gray)
+		return 0;
+
+	return scale_down(top, div_u64((log2_q30(255) - log2_q30(gray)) *
+				       exponent, 100));
+}
+
+/*
+ * The value for @brightness on a curve from @bottom to @top over the backlight
+ * range, on which every step changes the value by the same ratio.
+ */
+static u32 exponential(u32 bottom, u32 top, unsigned int brightness)
+{
+	u64 range = log2_q30(top) - log2_q30(bottom);
+
+	if (brightness > MAGNA_OCTA_BRIGHTNESS_MAX)
+		brightness = MAGNA_OCTA_BRIGHTNESS_MAX;
+
+	return scale_down(top,
+			  div_u64(range * (MAGNA_OCTA_BRIGHTNESS_MAX -
+					   brightness),
+				  MAGNA_OCTA_BRIGHTNESS_MAX));
+}
+
+u32 magna_octa_dimming_luminance(unsigned int brightness)
+{
+	return exponential(MIN_CANDELA * 1000, MAX_CANDELA * 1000, brightness);
+}
+
+u8 magna_octa_dimming_dcs_brightness(unsigned int brightness)
+{
+	/*
+	 * Nothing says what light these values give. Desktops put such a
+	 * 0 to 255 range on a logarithmic slider, from 2 up, so do the same.
+	 */
+	return brightness ? exponential(2, 255, brightness) : 0;
+}
+
+u8 magna_octa_dimming_ctrl(u32 luminance)
+{
+	/* Set in the upper part of the range, from 126 cd/m2. */
+	return luminance >= 126000 ? 0xa0 : 0x00;
 }
 
 /* The gray level whose luminance on the curve is closest to @luminance. */
@@ -417,9 +448,13 @@ static void nominal_gamma(u8 *gamma)
 	memset(&gamma[30], 0, MAGNA_OCTA_CHANNELS);
 }
 
-void magna_octa_dimming_gamma(const struct magna_octa_dimming *dim,
-			      unsigned int candela,
-			      u8 gamma[MAGNA_OCTA_GAMMA_LEN])
+/*
+ * The gamma registers with the settings of the calibrated level @candela,
+ * emitting @emitted cd/m2 when AOR is set as for that level.
+ */
+static void level_gamma(const struct magna_octa_dimming *dim,
+			unsigned int candela, unsigned int emitted,
+			u8 gamma[MAGNA_OCTA_GAMMA_LEN])
 {
 	struct gamma_target target = { .exponent = 220 };
 	int gray[MAGNA_OCTA_GAMMA_POINTS] = { 0 };
@@ -430,12 +465,47 @@ void magna_octa_dimming_gamma(const struct magna_octa_dimming *dim,
 	}
 
 	dim->variant->target(candela, &target);
+	target.scale = DIV_ROUND_CLOSEST(target.scale * emitted, candela);
 	find_grays(dim, &target, gray);
 	encode_grays(dim, gray, gamma);
 	if (target.correction)
 		apply_correction(gamma, target.correction);
 	subtract_mtp(dim, gamma);
 	memset(&gamma[30], 0, MAGNA_OCTA_CHANNELS);
+}
+
+/* The calibrated levels around a luminance, both the same if it is one. */
+struct level_pair {
+	unsigned int below, above;
+	/* How far the luminance is past @below, and @above is, in mcd/m2. */
+	int position, span;
+};
+
+static struct level_pair levels_around(u32 luminance)
+{
+	struct level_pair pair;
+	unsigned int level;
+
+	luminance = clamp(luminance, (u32)MIN_CANDELA * 1000,
+			  (u32)MAX_CANDELA * 1000);
+	level = candela_to_level(DIV_ROUND_UP(luminance, 1000));
+	pair.above = level_candela[level];
+	pair.below = luminance == pair.above * 1000 ? pair.above :
+						      level_candela[level - 1];
+	pair.position = luminance - pair.below * 1000;
+	pair.span = (pair.above - pair.below) * 1000;
+
+	return pair;
+}
+
+/* The value at @pair, given those at its two levels. */
+static int interpolate(int below, int above, const struct level_pair *pair)
+{
+	if (!pair->span)
+		return above;
+
+	return below + DIV_ROUND_CLOSEST((above - below) * pair->position,
+					 pair->span);
 }
 
 /*
@@ -445,6 +515,16 @@ void magna_octa_dimming_gamma(const struct magna_octa_dimming *dim,
  */
 #define AOR_FIXED_MAX_CANDELA	180
 #define AOR_FIXED_MIN_CANDELA	110
+/* A whole frame in AOR's units, of which Samsung calls 0x0306 a 40 % share. */
+#define AOR_FRAME		1935
+
+static bool same_aor_use(const struct level_pair *pair)
+{
+	return (pair->below < AOR_FIXED_MIN_CANDELA) ==
+		       (pair->above < AOR_FIXED_MIN_CANDELA) &&
+	       (pair->below > AOR_FIXED_MAX_CANDELA) ==
+		       (pair->above > AOR_FIXED_MAX_CANDELA);
+}
 
 static void vt888_target(unsigned int candela, struct gamma_target *target)
 {
@@ -579,9 +659,10 @@ static u8 elvss_offset(unsigned int candela)
 	return 0;
 }
 
-static size_t magna_aor_cmd(unsigned int candela, u8 *cmd)
+static size_t magna_aor_cmd(unsigned int candela, u16 off_time, u16 extra,
+			    u8 *cmd)
 {
-	u16 off_time = aor_off_time(candela);
+	off_time += extra;
 
 	cmd[0] = 0xb2;
 	cmd[1] = 0x00;
@@ -601,10 +682,15 @@ static size_t magna_elvss_cmd(unsigned int candela, u8 *cmd)
 }
 
 /* The LSI controller takes the off time in the last two of seven bytes. */
-static size_t lsi_aor_cmd(unsigned int candela, u8 *cmd)
+static size_t lsi_aor_cmd(unsigned int candela, u16 off_time, u16 extra,
+			  u8 *cmd)
 {
 	bool full_on = candela > AOR_FIXED_MAX_CANDELA;
-	u16 off_time = full_on ? 0x0006 : aor_off_time(candela);
+
+	if (full_on)
+		off_time = 0x0006;
+	else
+		off_time += extra;
 
 	cmd[0] = 0xb2;
 	cmd[1] = full_on ? 0x01 : 0x09;
@@ -698,16 +784,122 @@ int magna_octa_dimming_init(struct magna_octa_dimming *dim,
 	return 0;
 }
 
+/*
+ * How much more light V255 gives after rounding up than the luminance asks
+ * for, weighted over the three channels.
+ */
+struct excess {
+	/* In register steps times mcd/m2 of the pair's span. */
+	u32 light;
+	/* The register steps between the pair's two levels. */
+	int steps;
+};
+
+/* Between two levels, whether it takes the gamma curve to get the light. */
+static bool gamma_dims(const struct level_pair *pair)
+{
+	return pair->above > AOR_FIXED_MIN_CANDELA &&
+	       pair->below != pair->above;
+}
+
+static void blend_gamma(const struct magna_octa_dimming *dim,
+			const struct level_pair *pair,
+			u8 gamma[MAGNA_OCTA_GAMMA_LEN], struct excess *excess)
+{
+	/* The share of red, green and blue in the light of white. */
+	static const u8 weight[MAGNA_OCTA_CHANNELS] = { 21, 72, 7 };
+	u8 below[MAGNA_OCTA_GAMMA_LEN];
+	int light = 0, steps = 0;
+	unsigned int i;
+
+	excess->light = 0;
+	excess->steps = 0;
+
+	level_gamma(dim, pair->above, pair->above, gamma);
+	if (pair->below == pair->above)
+		return;
+
+	level_gamma(dim, same_aor_use(pair) ? pair->below : pair->above,
+		    pair->below, below);
+
+	for (i = 0; i < MAGNA_OCTA_CHANNELS; i++) {
+		int from = get_v255(below, i);
+		int to = get_v255(gamma, i);
+		int value = interpolate(from, to, pair);
+
+		if (gamma_dims(pair)) {
+			/* In register steps times the span. */
+			int exact = (to - from) * pair->position;
+
+			if ((value - from) * pair->span < exact)
+				value++;
+			light += weight[i] * ((value - from) * pair->span -
+					      exact);
+			steps += weight[i] * (to - from);
+		}
+		put_v255(gamma, i, value);
+	}
+	for (i = 2 * MAGNA_OCTA_CHANNELS; i < MAGNA_OCTA_GAMMA_LEN; i++)
+		gamma[i] = interpolate(below[i], gamma[i], pair);
+
+	if (steps > 0) {
+		/* Never more than there is between the two levels. */
+		excess->light = light / pair->span < steps ?
+					light : steps * pair->span;
+		excess->steps = steps;
+	}
+}
+
+void magna_octa_dimming_gamma(const struct magna_octa_dimming *dim,
+			      u32 luminance, u8 gamma[MAGNA_OCTA_GAMMA_LEN])
+{
+	struct level_pair pair = levels_around(luminance);
+	struct excess excess;
+
+	blend_gamma(dim, &pair, gamma, &excess);
+}
+
+/* How much longer the pixels have to be off to take away @excess. */
+static u32 off_time_for_excess(const struct magna_octa_dimming *dim,
+			       const struct level_pair *pair, u16 off_time)
+{
+	u32 luminance = pair->below * 1000 + pair->position;
+	u8 gamma[MAGNA_OCTA_GAMMA_LEN];
+	struct excess excess;
+	u32 time;
+
+	if (!gamma_dims(pair))
+		return 0;
+
+	blend_gamma(dim, pair, gamma, &excess);
+	if (!excess.steps)
+		return 0;
+
+	time = div_u64((u64)(AOR_FRAME - off_time) * excess.light,
+		       excess.steps);
+
+	return (time + luminance / 2) / luminance;
+}
+
 size_t magna_octa_dimming_aor_cmd(const struct magna_octa_dimming *dim,
-				  unsigned int candela,
+				  u32 luminance,
 				  u8 cmd[MAGNA_OCTA_DIMMING_CMD_MAX])
 {
-	return dim->variant->aor_cmd(candela, cmd);
+	struct level_pair pair = levels_around(luminance);
+	u16 off_time = aor_off_time(pair.above);
+
+	if (same_aor_use(&pair))
+		off_time = interpolate(aor_off_time(pair.below), off_time,
+				       &pair);
+
+	return dim->variant->aor_cmd(pair.above, off_time,
+				     off_time_for_excess(dim, &pair, off_time),
+				     cmd);
 }
 
 size_t magna_octa_dimming_elvss_cmd(const struct magna_octa_dimming *dim,
-				    unsigned int candela,
+				    u32 luminance,
 				    u8 cmd[MAGNA_OCTA_DIMMING_CMD_MAX])
 {
-	return dim->variant->elvss_cmd(candela, cmd);
+	return dim->variant->elvss_cmd(levels_around(luminance).above, cmd);
 }
