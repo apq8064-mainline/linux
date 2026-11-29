@@ -20,6 +20,13 @@
 #define S5K6B2YX_HEIGHT 1090
 #define S5K6B2YX_LINE_LENGTH 2152
 #define S5K6B2YX_FRAME_LENGTH 1116
+/*
+ * TEMPORARY, DO NOT UPSTREAM: fixed defaults for indoor light, until
+ * userspace controls the exposure. 1020 lines are 30 ms, a multiple of the
+ * 10 ms flicker period of lamps on 50 Hz mains. A gain of 32 is 1x.
+ */
+#define S5K6B2YX_TEMP_DEFAULT_EXPOSURE 1020
+#define S5K6B2YX_TEMP_DEFAULT_GAIN 150
 
 struct s5k6b2yx {
 	struct i2c_client *client;
@@ -388,9 +395,11 @@ static int s5k6b2yx_probe(struct i2c_client *client)
 	v4l2_ctrl_handler_init(&sensor->ctrls, 8);
 	sensor->ctrls.lock = &sensor->lock;
 	v4l2_ctrl_new_std(&sensor->ctrls, &s5k6b2yx_ctrl_ops,
-			  V4L2_CID_EXPOSURE, 1, S5K6B2YX_FRAME_LENGTH - 4, 1, 800);
+			  V4L2_CID_EXPOSURE, 1, S5K6B2YX_FRAME_LENGTH - 4, 1,
+			  S5K6B2YX_TEMP_DEFAULT_EXPOSURE);
 	v4l2_ctrl_new_std(&sensor->ctrls, &s5k6b2yx_ctrl_ops,
-			  V4L2_CID_ANALOGUE_GAIN, 32, 512, 1, 34);
+			  V4L2_CID_ANALOGUE_GAIN, 32, 512, 1,
+			  S5K6B2YX_TEMP_DEFAULT_GAIN);
 	/* Fixed normal-mode timing: 2152 pixel clocks per line, 1116 lines. */
 	ctrl = v4l2_ctrl_new_std(&sensor->ctrls, NULL, V4L2_CID_HBLANK,
 				2152 - S5K6B2YX_WIDTH, 2152 - S5K6B2YX_WIDTH,
