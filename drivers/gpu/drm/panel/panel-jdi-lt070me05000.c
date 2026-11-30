@@ -314,6 +314,7 @@ static int jdi_panel_add(struct jdi_panel *jdi)
 	unsigned int i;
 
 	jdi->mode = &default_mode;
+	jdi->base.prepare_prev_first = true;
 
 	for (i = 0; i < ARRAY_SIZE(jdi->supplies); i++)
 		jdi->supplies[i].supply = regulator_names[i];
