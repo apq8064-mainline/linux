@@ -1119,9 +1119,6 @@ static irqreturn_t elants_i2c_irq(int irq, void *_dev)
 			 * touch pressure value needs to be adjusted.  The 0x66
 			 * opcode of newer firmware is equal to 0x63 of eKTH3500.
 			 */
-			if (ts->chip_id != EKTF3624)
-				break;
-
 			fallthrough;
 
 		case QUEUE_HEADER_NORMAL:
