@@ -369,3 +369,53 @@
 		qcom,no-inversion;
 	};
 };
+
+&rpm {
+	regulators {
+		/* iris_vddrfa */
+		pm8921_s2: s2 {
+			regulator-min-microvolt = <1300000>;
+			regulator-max-microvolt = <1300000>;
+			qcom,switch-mode-frequency = <1600000>;
+			bias-pull-down;
+		};
+
+		/* iris_vddpa */
+		pm8921_l10: l10 {
+			regulator-min-microvolt = <2900000>;
+			regulator-max-microvolt = <2900000>;
+			bias-pull-down;
+		};
+
+		/* riva_vddmx */
+		pm8921_l24: l24 {
+			regulator-min-microvolt = <750000>;
+			regulator-max-microvolt = <1150000>;
+			bias-pull-down;
+		};
+
+		/* iris_vdddig */
+		pm8921_lvs2: lvs2 {
+			bias-pull-down;
+		};
+	};
+};
+
+&riva {
+	pinctrl-names = "default";
+	/* bt/fm pins (gpio14-17) are taken by gsbi6_serial on flo */
+	pinctrl-0 = <&riva_wlan_pin_a>;
+
+	vddcx-supply = <&pm8921_s3>;
+	vddmx-supply = <&pm8921_l24>;
+	vddpx-supply = <&pm8921_s4>;
+
+	status = "okay";
+
+	iris {
+		vddxo-supply = <&pm8921_l4>;
+		vddrfa-supply = <&pm8921_s2>;
+		vddpa-supply = <&pm8921_l10>;
+		vdddig-supply = <&pm8921_lvs2>;
+	};
+};
