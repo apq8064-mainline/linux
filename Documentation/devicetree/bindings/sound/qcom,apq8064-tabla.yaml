@@ -11,8 +11,9 @@ maintainers:
 
 description:
   Sound card using the APQ8064 Apps-managed SLIMbus controller and a
-  WCD9310 tabla2x codec. LINEOUT2/4 drive an external speaker amplifier,
-  and the codec directly drives the call earpiece and headphones.
+  WCD9310 tabla2x codec. Codec lineouts drive an external speaker amplifier
+  (LINEOUT2/4 unless audio-routing says otherwise), and the codec directly
+  drives the call earpiece and headphones.
 
 properties:
   compatible:
@@ -32,6 +33,16 @@ properties:
   speaker-en-gpios:
     maxItems: 1
     description: Active-high enable for the external speaker amplifier
+
+  audio-routing:
+    $ref: /schemas/types.yaml#/definitions/non-unique-string-array
+    description: |
+      A list of the connections between audio components. Each entry is a
+      pair of strings, the first being the connection's sink, the second
+      being the connection's source. Describes the speaker amplifier
+      inputs: the sink is "Speaker Amplifier", the sources are codec
+      lineouts ("LINEOUT1" to "LINEOUT4"). When absent, the amplifier
+      is fed from LINEOUT2 and LINEOUT4.
 
 required:
   - compatible
