@@ -104,11 +104,13 @@
 #define TABLA_2_A_MICB_4_INT_RBIAS	0x13e
 #define TABLA_A_RX_LINE_CNP_EN		0x1ca
 #define TABLA_A_RX_LINE_1_GAIN		0x1cd
+#define TABLA_A_RX_LINE_1_DAC_CTL	0x1cf
 #define TABLA_A_RX_LINE_1_STATUS	0x1d0
 #define TABLA_A_RX_LINE_2_GAIN		0x1d1
 #define TABLA_A_RX_LINE_2_DAC_CTL	0x1d3
 #define TABLA_A_RX_LINE_2_STATUS	0x1d4
 #define TABLA_A_RX_LINE_3_GAIN		0x1d5
+#define TABLA_A_RX_LINE_3_DAC_CTL	0x1d7
 #define TABLA_A_RX_LINE_3_STATUS	0x1d8
 #define TABLA_A_RX_LINE_4_GAIN		0x1d9
 #define TABLA_A_RX_LINE_4_DAC_CTL	0x1db
@@ -140,6 +142,8 @@
 #define TABLA_A_CDC_RX6_VOL_CTL_B2_CTL	0x2df
 #define TABLA_A_CDC_CONN_RX1_B1_CTL	0x380
 #define TABLA_A_CDC_CONN_RX2_B1_CTL	0x383
+#define TABLA_A_CDC_CONN_RX3_B1_CTL	0x386
+#define TABLA_A_CDC_CONN_RX4_B1_CTL	0x389
 #define TABLA_A_CDC_CONN_RX5_B1_CTL	0x38b
 #define TABLA_A_CDC_CONN_RX_SB_B1_CTL	0x3ae
 #define TABLA_A_CDC_CONN_RX_SB_B2_CTL	0x3af
@@ -311,6 +315,8 @@ static int tabla_event_reset_interpolator(struct snd_soc_dapm_widget *w,
 	static const u16 rx_vol_reg[] = {
 		[0] = TABLA_A_CDC_RX1_VOL_CTL_B2_CTL,
 		[1] = TABLA_A_CDC_RX2_VOL_CTL_B2_CTL,
+		[2] = TABLA_A_CDC_RX3_VOL_CTL_B2_CTL,
+		[3] = TABLA_A_CDC_RX4_VOL_CTL_B2_CTL,
 		[4] = TABLA_A_CDC_RX5_VOL_CTL_B2_CTL,
 		[5] = TABLA_A_CDC_RX6_VOL_CTL_B2_CTL,
 	};
@@ -505,6 +511,12 @@ static SOC_VALUE_ENUM_SINGLE_DECL(rx1_mix1_inp1_enum, TABLA_A_CDC_CONN_RX1_B1_CT
 static SOC_VALUE_ENUM_SINGLE_DECL(rx2_mix1_inp1_enum, TABLA_A_CDC_CONN_RX2_B1_CTL,
 					0, 0xf, rx_mix1_text, rx_mix1_values);
 
+static SOC_VALUE_ENUM_SINGLE_DECL(rx3_mix1_inp1_enum, TABLA_A_CDC_CONN_RX3_B1_CTL,
+					0, 0xf, rx_mix1_text, rx_mix1_values);
+
+static SOC_VALUE_ENUM_SINGLE_DECL(rx4_mix1_inp1_enum, TABLA_A_CDC_CONN_RX4_B1_CTL,
+					0, 0xf, rx_mix1_text, rx_mix1_values);
+
 static SOC_VALUE_ENUM_SINGLE_DECL(rx5_mix1_inp1_enum, TABLA_A_CDC_CONN_RX5_B1_CTL,
 					0, 0xf, rx_mix1_text, rx_mix1_values);
 
@@ -515,6 +527,10 @@ static const struct snd_kcontrol_new rx1_mix1_inp1_mux =
 	SOC_DAPM_ENUM("RX1 MIX1 INP1 Mux", rx1_mix1_inp1_enum);
 static const struct snd_kcontrol_new rx2_mix1_inp1_mux =
 	SOC_DAPM_ENUM("RX2 MIX1 INP1 Mux", rx2_mix1_inp1_enum);
+static const struct snd_kcontrol_new rx3_mix1_inp1_mux =
+	SOC_DAPM_ENUM("RX3 MIX1 INP1 Mux", rx3_mix1_inp1_enum);
+static const struct snd_kcontrol_new rx4_mix1_inp1_mux =
+	SOC_DAPM_ENUM("RX4 MIX1 INP1 Mux", rx4_mix1_inp1_enum);
 static const struct snd_kcontrol_new rx5_mix1_inp1_mux =
 	SOC_DAPM_ENUM("RX5 MIX1 INP1 Mux", rx5_mix1_inp1_enum);
 static const struct snd_kcontrol_new rx6_dsm_mux =
@@ -529,9 +545,12 @@ static const struct snd_kcontrol_new tabla_snd_controls[] = {
 	SOC_SINGLE("HPHL Volume", TABLA_A_RX_HPH_L_GAIN, 0, 12, 1),
 	SOC_SINGLE("HPHR Volume", TABLA_A_RX_HPH_R_GAIN, 0, 12, 1),
 
+	SOC_SINGLE_TLV("LINEOUT1 Volume", TABLA_A_RX_LINE_1_GAIN, 0, 12, 1,
+		       line_gain),
 	SOC_SINGLE_TLV("LINEOUT2 Volume", TABLA_A_RX_LINE_2_GAIN, 0, 12, 1,
 		       line_gain),
-
+	SOC_SINGLE_TLV("LINEOUT3 Volume", TABLA_A_RX_LINE_3_GAIN, 0, 12, 1,
+		       line_gain),
 	SOC_SINGLE_TLV("LINEOUT4 Volume", TABLA_A_RX_LINE_4_GAIN, 0, 12, 1,
 		       line_gain),
 	SOC_SINGLE_S8_TLV("RX1 Digital Volume",
@@ -542,6 +561,12 @@ static const struct snd_kcontrol_new tabla_snd_controls[] = {
 			  TABLA_A_CDC_RX2_VOL_CTL_B2_CTL, -84, 40,
 			  digital_gain),
 
+	SOC_SINGLE_S8_TLV("RX3 Digital Volume",
+			  TABLA_A_CDC_RX3_VOL_CTL_B2_CTL, -84, 40,
+			  digital_gain),
+	SOC_SINGLE_S8_TLV("RX4 Digital Volume",
+			  TABLA_A_CDC_RX4_VOL_CTL_B2_CTL, -84, 40,
+			  digital_gain),
 	SOC_SINGLE_S8_TLV("RX5 Digital Volume",
 			  TABLA_A_CDC_RX5_VOL_CTL_B2_CTL, -84, 40,
 			  digital_gain),
@@ -605,6 +630,33 @@ static const struct snd_soc_dapm_widget tabla_dapm_widgets[] = {
 	SND_SOC_DAPM_PGA_S("HPHR PA", 1, TABLA_A_RX_HPH_CNP_EN, 4, 0,
 			   tabla_event_hph_pa, SND_SOC_DAPM_POST_PMD),
 
+	SND_SOC_DAPM_MUX("RX3 MIX1 INP1 Mux", SND_SOC_NOPM, 0, 0,
+			 &rx3_mix1_inp1_mux),
+	SND_SOC_DAPM_MIXER_E("RX3 MIX1", TABLA_A_CDC_CLK_RX_B1_CTL, 2, 0,
+			     NULL, 0, tabla_event_reset_interpolator,
+			     SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU),
+	SND_SOC_DAPM_MUX("RX4 MIX1 INP1 Mux", SND_SOC_NOPM, 0, 0,
+			 &rx4_mix1_inp1_mux),
+	SND_SOC_DAPM_MIXER_E("RX4 MIX1", TABLA_A_CDC_CLK_RX_B1_CTL, 3, 0,
+			     NULL, 0, tabla_event_reset_interpolator,
+			     SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU),
+	SND_SOC_DAPM_DAC_E("LINEOUT1 DAC", NULL, TABLA_A_RX_LINE_1_DAC_CTL,
+			   7, 0, tabla_event_rx_dac,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_DAC_E("LINEOUT3 DAC", NULL, TABLA_A_RX_LINE_3_DAC_CTL,
+			   7, 0, tabla_event_rx_dac,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_PGA_E("LINEOUT1 PA", TABLA_A_RX_LINE_CNP_EN, 0, 0,
+			   NULL, 0, tabla_event_lineout_pa,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
+			   SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_PGA_E("LINEOUT3 PA", TABLA_A_RX_LINE_CNP_EN, 2, 0,
+			   NULL, 0, tabla_event_lineout_pa,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
+			   SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_OUTPUT("LINEOUT1"),
+	SND_SOC_DAPM_OUTPUT("LINEOUT3"),
+
 	SND_SOC_DAPM_MUX("RX5 MIX1 INP1 Mux", SND_SOC_NOPM, 0, 0,
 			 &rx5_mix1_inp1_mux),
 
@@ -650,6 +702,28 @@ static const struct snd_soc_dapm_route tabla_dapm_routes[] = {
 	/* Differential lineout pair through RX5/RX6. */
 	{ "LINEOUT2 DAC", NULL, "RX5 MIX1" },
 	{ "LINEOUT4 DAC", NULL, "RX6 DSM MUX" },
+
+	/*
+	 * LINEOUT1 through RX3 and LINEOUT3 through RX4 (RX4 DSM mux left at
+	 * CIC_OUT), as used for the speakers on the Nexus 7 2013. Both get the
+	 * mono stream.
+	 */
+	{ "RX3 MIX1 INP1 Mux", "RX1", "SLIM RX" },
+	{ "RX3 MIX1", NULL, "RX3 MIX1 INP1 Mux" },
+	{ "RX4 MIX1 INP1 Mux", "RX1", "SLIM RX" },
+	{ "RX4 MIX1", NULL, "RX4 MIX1 INP1 Mux" },
+	{ "LINEOUT1 DAC", NULL, "RX3 MIX1" },
+	{ "LINEOUT3 DAC", NULL, "RX4 MIX1" },
+	{ "LINEOUT1 PA", NULL, "LINEOUT1 DAC" },
+	{ "LINEOUT3 PA", NULL, "LINEOUT3 DAC" },
+	{ "LINEOUT1", NULL, "LINEOUT1 PA" },
+	{ "LINEOUT3", NULL, "LINEOUT3 PA" },
+	{ "RX3 MIX1", NULL, "RX_BIAS" },
+	{ "RX3 MIX1", NULL, "CDC CLK" },
+	{ "RX4 MIX1", NULL, "RX_BIAS" },
+	{ "RX4 MIX1", NULL, "CDC CLK" },
+	{ "LINEOUT1 DAC", NULL, "RX_BIAS" },
+	{ "LINEOUT3 DAC", NULL, "RX_BIAS" },
 
 	/*
 	 * Earpiece: the selected mono SLIMbus playback port into the RX1
