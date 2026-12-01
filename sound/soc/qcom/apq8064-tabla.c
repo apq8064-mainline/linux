@@ -55,6 +55,10 @@ static const struct snd_soc_dapm_widget apq8064_tabla_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("Headphone"),
 };
 
+/*
+ * The first two entries are the default speaker amplifier inputs; they are
+ * skipped when the board describes its own in "audio-routing".
+ */
 static const struct snd_soc_dapm_route apq8064_tabla_routes[] = {
 	{ "Speaker Amplifier", NULL, "LINEOUT2" },
 	{ "Speaker Amplifier", NULL, "LINEOUT4" },
@@ -175,8 +179,17 @@ static int apq8064_tabla_probe(struct platform_device *pdev)
 	card->num_controls = ARRAY_SIZE(apq8064_tabla_controls);
 	card->dapm_widgets = apq8064_tabla_widgets;
 	card->num_dapm_widgets = ARRAY_SIZE(apq8064_tabla_widgets);
-	card->dapm_routes = apq8064_tabla_routes;
-	card->num_dapm_routes = ARRAY_SIZE(apq8064_tabla_routes);
+	if (of_property_present(dev->of_node, "audio-routing")) {
+		/* Skip the default LINEOUT2/4 amplifier inputs. */
+		card->dapm_routes = &apq8064_tabla_routes[2];
+		card->num_dapm_routes = ARRAY_SIZE(apq8064_tabla_routes) - 2;
+		ret = snd_soc_of_parse_audio_routing(card, "audio-routing");
+		if (ret)
+			return ret;
+	} else {
+		card->dapm_routes = apq8064_tabla_routes;
+		card->num_dapm_routes = ARRAY_SIZE(apq8064_tabla_routes);
+	}
 	snd_soc_card_set_drvdata(card, priv);
 
 	ret = snd_soc_of_parse_card_name(card, "model");
