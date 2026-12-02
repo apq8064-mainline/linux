@@ -448,8 +448,8 @@ static void wcn36xx_stop(struct ieee80211_hw *hw, bool suspend)
 	mutex_unlock(&wcn->scan_lock);
 
 	wcn36xx_debugfs_exit(wcn);
-	wcn36xx_smd_stop(wcn);
 	wcn36xx_dxe_deinit(wcn);
+	wcn36xx_smd_stop(wcn);
 	wcn36xx_smd_close(wcn);
 
 	wcn36xx_dxe_free_mem_pools(wcn);
