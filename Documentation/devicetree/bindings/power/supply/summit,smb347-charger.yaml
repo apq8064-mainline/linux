@@ -25,6 +25,10 @@ properties:
 
   monitored-battery: true
 
+  power-supplies:
+    description: USB charger detector providing the port type and current budget.
+    maxItems: 1
+
   summit,enable-usb-charging:
     type: boolean
     description: Enable charging through USB.
