@@ -1094,10 +1094,13 @@ static VAStatus vidc_end_picture(VADriverContextP ctx, VAContextID context)
 		status = VA_STATUS_ERROR_DECODING_ERROR;
 		goto out;
 	}
-	/* The surface must be able to hold the coded picture. */
-	if (s->width < c->vs.cap_width || s->height < c->vs.cap_height) {
-		DBG("surface %ux%u is smaller than the coded %ux%u", s->width, s->height,
-		    c->vs.cap_width, c->vs.cap_height);
+	/* CAPTURE includes macroblock padding; a VA surface may omit it. */
+	if (((s->width + 15) & ~15u) < c->vs.cap_width ||
+	    ((s->height + 15) & ~15u) < c->vs.cap_height ||
+	    s->width > c->vs.cap_stride || s->height > c->vs.cap_height) {
+		DBG("surface %ux%u does not fit CAPTURE %ux%u (stride %u)",
+		    s->width, s->height, c->vs.cap_width, c->vs.cap_height,
+		    c->vs.cap_stride);
 		c->failed = 1;
 		status = VA_STATUS_ERROR_DECODING_ERROR;
 	}
