@@ -76,6 +76,10 @@ properties:
     type: boolean
     deprecated: true
 
+  connector:
+    $ref: /schemas/connector/usb-connector.yaml#
+    description: USB connector with charger detection supplied by the controller.
+
   ulpi:
     type: object
     additionalProperties: false
