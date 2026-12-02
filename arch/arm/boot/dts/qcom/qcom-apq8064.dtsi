@@ -50,7 +50,7 @@
 		qcom,rpm = <&rpm>;
 		assigned-clocks = <&mmcc VCODEC_CLK>;
 		assigned-clock-rates = <48000000>;
-		status = "disabled";
+		status = "okay";
 	};
 
 	reserved-memory {
@@ -1606,7 +1606,7 @@
 				 <&vidc_iommu_b 10>, <&vidc_iommu_b 11>,
 				 <&vidc_iommu_b 12>, <&vidc_iommu_b 13>,
 				 <&vidc_iommu_b 14>, <&vidc_iommu_b 15>;
-			status = "disabled";
+			status = "okay";
 		};
 
 		mmss_sfpb: syscon@5700000 {
@@ -1812,7 +1812,7 @@
 			interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>;
 			qcom,ncb = <2>;
-			status = "disabled";
+			status = "okay";
 		};
 
 		vidc_iommu_b: iommu@7b00000 {
@@ -1825,7 +1825,7 @@
 			interrupts = <GIC_SPI 55 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 56 IRQ_TYPE_LEVEL_HIGH>;
 			qcom,ncb = <2>;
-			status = "disabled";
+			status = "okay";
 		};
 
 		gfx3d: iommu@7c00000 {
