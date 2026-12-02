@@ -6,6 +6,9 @@
 #include <linux/platform_device.h>
 #include <linux/delay.h>
 #include <linux/bitops.h>
+#include <linux/init.h>
+#include <linux/of.h>
+#include <linux/slab.h>
 #include <linux/regmap.h>
 #include <linux/thermal.h>
 #include "tsens.h"
@@ -32,6 +35,7 @@
 #define THRESHOLD_ADDR		0x3624
 
 #define INT_STATUS_ADDR		0x363c
+#define STATUS_CNTL_ADDR_8064	0x3660
 
 #define S0_STATUS_OFF		0x3628
 #define S1_STATUS_OFF		0x362c
@@ -256,8 +260,29 @@ static const struct reg_field tsens_8960_regfields[MAX_REGFIELDS] = {
 	[TRDY] = REG_FIELD(INT_STATUS_ADDR, 7, 7),
 };
 
+static int __init init_8960(struct tsens_priv *priv)
+{
+	struct reg_field *fields;
+
+	if (of_machine_is_compatible("qcom,apq8064")) {
+		fields = devm_kmemdup(priv->dev, priv->fields,
+				      sizeof(tsens_8960_regfields), GFP_KERNEL);
+		if (!fields)
+			return -ENOMEM;
+
+		/* CNTL[10:9] enable sensors 6 and 7 on APQ8064. */
+		fields[LOW_INT_CLEAR_0] =
+			(struct reg_field)REG_FIELD(STATUS_CNTL_ADDR_8064, 1, 1);
+		fields[UP_INT_CLEAR_0] =
+			(struct reg_field)REG_FIELD(STATUS_CNTL_ADDR_8064, 2, 2);
+		priv->fields = fields;
+	}
+
+	return init_common(priv);
+}
+
 static const struct tsens_ops ops_8960 = {
-	.init		= init_common,
+	.init		= init_8960,
 	.calibrate	= calibrate_8960,
 	.get_temp	= get_temp_common,
 	.enable		= enable_8960,
