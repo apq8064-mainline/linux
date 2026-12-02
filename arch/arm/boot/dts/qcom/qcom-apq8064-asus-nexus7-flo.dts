@@ -598,3 +598,19 @@
 		output-low;
 	};
 };
+
+&gfx3d_pd {
+	status = "okay";
+};
+
+&gpu {
+	power-domains = <&gfx3d_pd>;
+};
+
+&gfx3d {
+	power-domains = <&gfx3d_pd>;
+};
+
+&gfx3d1 {
+	power-domains = <&gfx3d_pd>;
+};
