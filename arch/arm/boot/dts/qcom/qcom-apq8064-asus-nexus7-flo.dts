@@ -154,6 +154,12 @@
 		pagesize = <32>;
 	};
 
+	charger@6a {
+		compatible = "summit,smb345";
+		reg = <0x6a>;
+		summit,enable-usb-charging;
+	};
+
 	bq27541@55 {
 		compatible = "ti,bq27541";
 		reg = <0x55>;
