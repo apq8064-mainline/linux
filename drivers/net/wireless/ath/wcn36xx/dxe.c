@@ -970,6 +970,15 @@ int wcn36xx_dxe_init(struct wcn36xx *wcn)
 {
 	int reg_data = 0, ret;
 
+	/* Wake the datapath through SMSM before accessing its registers. */
+	ret = qcom_smem_state_update_bits(wcn->tx_rings_empty_state,
+					  WCN36XX_SMSM_WLAN_TX_ENABLE,
+					  WCN36XX_SMSM_WLAN_TX_ENABLE);
+	if (ret) {
+		wcn36xx_err("Failed to request DXE wake: %d\n", ret);
+		return ret;
+	}
+
 	reg_data = WCN36XX_DXE_REG_RESET;
 	wcn36xx_dxe_write_register(wcn, WCN36XX_DXE_REG_CSR_RESET, reg_data);
 
