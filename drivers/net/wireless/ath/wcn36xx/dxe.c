@@ -459,6 +459,12 @@ static irqreturn_t wcn36xx_irq_tx_complete(int irq, void *dev)
 
 	wcn36xx_dxe_read_register(wcn, WCN36XX_DXE_INT_SRC_RAW_REG, &int_src);
 
+	if (!(int_src & (WCN36XX_INT_MASK_CHAN_TX_H | WCN36XX_INT_MASK_CHAN_TX_L))) {
+		dev_warn_ratelimited(wcn->dev, "TX interrupt without DXE source: %#x\n",
+				     int_src);
+		return IRQ_NONE;
+	}
+
 	if (int_src & WCN36XX_INT_MASK_CHAN_TX_H) {
 		wcn36xx_dxe_read_register(wcn,
 					  WCN36XX_DXE_CH_STATUS_REG_ADDR_TX_H,
@@ -544,9 +550,7 @@ static irqreturn_t wcn36xx_irq_rx_ready(int irq, void *dev)
 {
 	struct wcn36xx *wcn = dev;
 
-	wcn36xx_dxe_rx_frame(wcn);
-
-	return IRQ_HANDLED;
+	return wcn36xx_dxe_rx_frame(wcn) ? IRQ_HANDLED : IRQ_NONE;
 }
 
 static int wcn36xx_dxe_request_irqs(struct wcn36xx *wcn)
@@ -658,11 +662,17 @@ static int wcn36xx_rx_handle_packets(struct wcn36xx *wcn,
 	return 0;
 }
 
-void wcn36xx_dxe_rx_frame(struct wcn36xx *wcn)
+int wcn36xx_dxe_rx_frame(struct wcn36xx *wcn)
 {
 	int int_src;
 
 	wcn36xx_dxe_read_register(wcn, WCN36XX_DXE_INT_SRC_RAW_REG, &int_src);
+
+	if (!(int_src & (WCN36XX_DXE_INT_CH1_MASK | WCN36XX_DXE_INT_CH3_MASK))) {
+		dev_warn_ratelimited(wcn->dev, "RX interrupt without DXE source: %#x\n",
+				     int_src);
+		return 0;
+	}
 
 	/* RX_LOW_PRI */
 	if (int_src & WCN36XX_DXE_INT_CH1_MASK)
@@ -680,8 +690,7 @@ void wcn36xx_dxe_rx_frame(struct wcn36xx *wcn)
 					  WCN36XX_INT_MASK_CHAN_RX_H,
 					  WCN36XX_DXE_CH_STATUS_REG_ADDR_RX_H);
 
-	if (!int_src)
-		wcn36xx_warn("No DXE interrupt pending\n");
+	return int_src;
 }
 
 int wcn36xx_dxe_allocate_mem_pools(struct wcn36xx *wcn)
