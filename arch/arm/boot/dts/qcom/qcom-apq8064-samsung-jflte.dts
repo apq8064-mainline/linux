@@ -1338,6 +1338,11 @@
        status = "okay";
 };
 
+/* The per-block nodes stay disabled: the camss@4500000 node owns the
+ * whole datapath (CSIPHY/CSID/ISPIF/VFE register ranges) for the
+ * msm8960-camss driver.
+ */
+
 &gfx3d_pd {
 	status = "okay";
 };
@@ -1353,7 +1358,3 @@
 &gfx3d1 {
 	power-domains = <&gfx3d_pd>;
 };
-/* The per-block nodes stay disabled: the camss@4500000 node owns the
- * whole datapath (CSIPHY/CSID/ISPIF/VFE register ranges) for the
- * msm8960-camss driver.
- */
