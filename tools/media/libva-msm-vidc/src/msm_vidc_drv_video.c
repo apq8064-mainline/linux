@@ -75,6 +75,9 @@ struct vidc_surface {
 	int used;
 	unsigned int width, height;
 	int rt_index;			/* CAPTURE buffer index in the context, -1 if unbound */
+	int fd;				/* surface-owned reference to the DMA-BUF */
+	unsigned int stride, rows, size;
+	VAStatus status;
 };
 
 struct vidc_vabuf {
@@ -160,6 +163,7 @@ static struct vidc_vabuf *vidc_get_buf(struct vidc_driver *drv, VABufferID id)
 }
 
 static VAStatus vidc_wait_surface(struct vidc_context *c, struct vidc_surface *s);
+static void vidc_free_buffer(struct vidc_driver *drv, struct vidc_vabuf *b);
 
 /* Find /dev/videoN whose V4L2 device name is the VIDC decoder. */
 static int vidc_find_decoder(char *path, size_t len)
@@ -247,8 +251,11 @@ static void vidc_destroy_context_locked(struct vidc_driver *drv)
 	for (i = 0; i < c->num_targets; i++) {
 		struct vidc_surface *s = vidc_get_surface(drv, c->targets[i]);
 
-		if (s)
+		if (s) {
+			/* Finish DMA before closing the session, but retain the frame. */
+			s->status = vidc_wait_surface(c, s);
 			s->rt_index = -1;
+		}
 	}
 	vs_close(&c->vs);
 	free(c->au);
@@ -260,7 +267,15 @@ static VAStatus vidc_terminate(VADriverContextP ctx)
 	struct vidc_driver *drv = vidc_drv(ctx);
 
 	if (drv) {
+		unsigned int i;
+
 		vidc_destroy_context_locked(drv);
+		for (i = 0; i < MAX_BUFFERS; i++)
+			if (drv->bufs[i].used)
+				vidc_free_buffer(drv, &drv->bufs[i]);
+		for (i = 0; i < MAX_SURFACES; i++)
+			if (drv->surfaces[i].used && drv->surfaces[i].fd >= 0)
+				close(drv->surfaces[i].fd);
 		pthread_mutex_destroy(&drv->lock);
 		free(drv);
 	}
@@ -459,7 +474,7 @@ static VAStatus vidc_alloc_surfaces(struct vidc_driver *drv, unsigned int width,
 		if (drv->surfaces[i].used)
 			continue;
 		drv->surfaces[i] = (struct vidc_surface) {
-			.used = 1, .width = width, .height = height, .rt_index = -1,
+			.used = 1, .width = width, .height = height, .rt_index = -1, .fd = -1,
 		};
 		surfaces[k++] = i + 1;
 	}
@@ -523,6 +538,8 @@ static VAStatus vidc_destroy_surfaces(VADriverContextP ctx, VASurfaceID *surface
 			continue;
 		if (s->rt_index >= 0 && drv->ctx.used)
 			drv->ctx.targets[s->rt_index] = 0;
+		if (s->fd >= 0)
+			close(s->fd);
 		s->used = 0;
 	}
 	pthread_mutex_unlock(&drv->lock);
@@ -591,8 +608,13 @@ static VAStatus vidc_create_context(VADriverContextP ctx, VAConfigID config_id,
 		goto out;
 	}
 	for (i = 0; i < num_render_targets; i++) {
+		struct vidc_surface *s = vidc_get_surface(drv, render_targets[i]);
+
+		if (s->fd >= 0)
+			close(s->fd);
+		s->fd = -1;
 		c->targets[i] = render_targets[i];
-		drv->surfaces[render_targets[i] - 1].rt_index = i;
+		s->rt_index = i;
 	}
 	c->num_targets = num_render_targets ? num_render_targets : DEFAULT_SLOTS;
 	c->used = 1;
@@ -619,15 +641,14 @@ static VAStatus vidc_destroy_context(VADriverContextP ctx, VAContextID context)
 
 static void vidc_unmap_image_buffer(struct vidc_driver *drv, struct vidc_vabuf *b)
 {
-	struct vidc_context *c = &drv->ctx;
 	struct vidc_surface *s = vidc_get_surface(drv, b->surface);
 
 	if (!b->data || b->surface == VA_INVALID_ID)
 		return;			/* created images own their memory */
-	if (s && s->rt_index >= 0 && c->used) {
+	if (s && s->fd >= 0) {
 		struct dma_buf_sync sync = { .flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ };
 
-		ioctl(c->vs.cap_fd[s->rt_index], DMA_BUF_IOCTL_SYNC, &sync);
+		ioctl(s->fd, DMA_BUF_IOCTL_SYNC, &sync);
 	}
 	munmap(b->data, b->size);
 	b->data = NULL;
@@ -697,13 +718,13 @@ static VAStatus vidc_map_buffer(VADriverContextP ctx, VABufferID buf_id, void **
 	} else if (b->type == VAImageBufferType && b->surface != VA_INVALID_ID) {
 		struct vidc_surface *s = vidc_get_surface(drv, b->surface);
 
-		if (!s || s->rt_index < 0 || !c->used || !c->vs.cap_ready) {
+		if (!s || s->fd < 0) {
 			status = VA_STATUS_ERROR_INVALID_SURFACE;
 		} else if (vidc_wait_surface(c, s) != VA_STATUS_SUCCESS) {
 			status = VA_STATUS_ERROR_DECODING_ERROR;
 		} else if (!b->data) {
 			void *map = mmap(NULL, b->size, PROT_READ, MAP_SHARED,
-					 c->vs.cap_fd[s->rt_index], 0);
+					 s->fd, 0);
 
 			if (map == MAP_FAILED) {
 				status = VA_STATUS_ERROR_OPERATION_FAILED;
@@ -712,7 +733,7 @@ static VAStatus vidc_map_buffer(VADriverContextP ctx, VABufferID buf_id, void **
 					.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ,
 				};
 
-				ioctl(c->vs.cap_fd[s->rt_index], DMA_BUF_IOCTL_SYNC, &sync);
+				ioctl(s->fd, DMA_BUF_IOCTL_SYNC, &sync);
 				b->data = map;
 			}
 		}
@@ -781,7 +802,7 @@ static VAStatus vidc_wait_surface(struct vidc_context *c, struct vidc_surface *s
 	int ret;
 
 	if (!c->used || s->rt_index < 0)
-		return VA_STATUS_SUCCESS;
+		return s->status;
 	ret = vs_wait(&c->vs, s->rt_index);
 	if (vidc_trace)
 		fprintf(stderr, "msm_vidc_va: wait t=%.3f slot=%d waited=%.1f ms ret=%d\n",
@@ -789,9 +810,11 @@ static VAStatus vidc_wait_surface(struct vidc_context *c, struct vidc_surface *s
 	if (ret) {
 		DBG("picture failed: %d", ret);
 		c->failed = 1;
-		return VA_STATUS_ERROR_DECODING_ERROR;
+		s->status = VA_STATUS_ERROR_DECODING_ERROR;
+		return s->status;
 	}
-	return VA_STATUS_SUCCESS;
+	s->status = VA_STATUS_SUCCESS;
+	return s->status;
 }
 
 /* ---- Decoding ---------------------------------------------------------------- */
@@ -818,6 +841,9 @@ static VAStatus vidc_begin_picture(VADriverContextP ctx, VAContextID context,
 		/* Bind a surface that was created after the context to a free slot. */
 		for (i = 0; s->rt_index < 0 && i < c->num_targets; i++) {
 			if (!c->targets[i]) {
+				if (s->fd >= 0)
+					close(s->fd);
+				s->fd = -1;
 				c->targets[i] = render_target;
 				s->rt_index = i;
 			}
@@ -1094,6 +1120,18 @@ static VAStatus vidc_end_picture(VADriverContextP ctx, VAContextID context)
 		status = VA_STATUS_ERROR_DECODING_ERROR;
 		goto out;
 	}
+	if (s->fd < 0) {
+		s->fd = fcntl(c->vs.cap_fd[s->rt_index], F_DUPFD_CLOEXEC, 0);
+		if (s->fd < 0) {
+			c->failed = 1;
+			status = VA_STATUS_ERROR_ALLOCATION_FAILED;
+			goto out;
+		}
+	}
+	s->stride = c->vs.cap_stride;
+	s->rows = c->vs.cap_height;
+	s->size = c->vs.cap_size;
+	s->status = VA_STATUS_SUCCESS;
 	/* CAPTURE includes macroblock padding; a VA surface may omit it. */
 	if (((s->width + 15) & ~15u) < c->vs.cap_width ||
 	    ((s->height + 15) & ~15u) < c->vs.cap_height ||
@@ -1158,20 +1196,20 @@ static VAStatus vidc_export_surface_handle(VADriverContextP ctx, VASurfaceID sur
 		return VA_STATUS_ERROR_INVALID_PARAMETER;
 	pthread_mutex_lock(&drv->lock);
 	s = vidc_get_surface(drv, surface_id);
-	if (!s || s->rt_index < 0 || !c->used || !c->vs.cap_ready) {
+	if (!s || s->fd < 0) {
 		status = VA_STATUS_ERROR_INVALID_SURFACE;
 		goto out;
 	}
 	status = vidc_wait_surface(c, s);
 	if (status != VA_STATUS_SUCCESS)
 		goto out;
-	fd = dup(c->vs.cap_fd[s->rt_index]);
+	fd = dup(s->fd);
 	if (fd < 0) {
 		status = VA_STATUS_ERROR_ALLOCATION_FAILED;
 		goto out;
 	}
-	stride = c->vs.cap_stride;
-	uv_offset = stride * c->vs.cap_height;
+	stride = s->stride;
+	uv_offset = stride * s->rows;
 
 	memset(d, 0, sizeof(*d));
 	d->fourcc = VA_FOURCC_NV12;
@@ -1179,7 +1217,7 @@ static VAStatus vidc_export_surface_handle(VADriverContextP ctx, VASurfaceID sur
 	d->height = s->height;
 	d->num_objects = 1;
 	d->objects[0].fd = fd;
-	d->objects[0].size = c->vs.cap_size;
+	d->objects[0].size = s->size;
 	d->objects[0].drm_format_modifier = 0;		/* linear */
 	if (flags & VA_EXPORT_SURFACE_SEPARATE_LAYERS) {
 		d->num_layers = 2;
@@ -1213,7 +1251,7 @@ static VAStatus vidc_derive_image(VADriverContextP ctx, VASurfaceID surface, VAI
 
 	pthread_mutex_lock(&drv->lock);
 	s = vidc_get_surface(drv, surface);
-	if (!s || s->rt_index < 0 || !c->used || !c->vs.cap_ready) {
+	if (!s || s->fd < 0) {
 		status = VA_STATUS_ERROR_INVALID_SURFACE;
 		goto out;
 	}
@@ -1229,12 +1267,12 @@ static VAStatus vidc_derive_image(VADriverContextP ctx, VASurfaceID surface, VAI
 		goto out;
 
 	drv->bufs[j] = (struct vidc_vabuf) {
-		.used = 1, .type = VAImageBufferType, .size = c->vs.cap_size, .num = 1,
+		.used = 1, .type = VAImageBufferType, .size = s->size, .num = 1,
 		.surface = surface,
 	};
 	drv->images[i] = (struct vidc_image) {
 		.used = 1, .buf = j + 1, .width = s->width, .height = s->height,
-		.pitch = c->vs.cap_stride, .uv_offset = c->vs.cap_stride * c->vs.cap_height,
+		.pitch = s->stride, .uv_offset = s->stride * s->rows,
 	};
 
 	memset(image, 0, sizeof(*image));
@@ -1245,12 +1283,12 @@ static VAStatus vidc_derive_image(VADriverContextP ctx, VASurfaceID surface, VAI
 	image->buf = j + 1;
 	image->width = s->width;
 	image->height = s->height;
-	image->data_size = c->vs.cap_size;
+	image->data_size = s->size;
 	image->num_planes = 2;
-	image->pitches[0] = c->vs.cap_stride;
-	image->pitches[1] = c->vs.cap_stride;
+	image->pitches[0] = s->stride;
+	image->pitches[1] = s->stride;
 	image->offsets[0] = 0;
-	image->offsets[1] = c->vs.cap_stride * c->vs.cap_height;
+	image->offsets[1] = s->stride * s->rows;
 	status = VA_STATUS_SUCCESS;
 out:
 	pthread_mutex_unlock(&drv->lock);
@@ -1351,21 +1389,21 @@ static VAStatus vidc_get_image(VADriverContextP ctx, VASurfaceID surface, int x,
 	}
 	img = &drv->images[image_id - 1];
 	b = vidc_get_buf(drv, img->buf);
-	if (!s || s->rt_index < 0 || !c->used || !c->vs.cap_ready || !b || !b->data) {
+	if (!s || s->fd < 0 || !b || !b->data) {
 		status = VA_STATUS_ERROR_INVALID_SURFACE;
 		goto out;
 	}
 	status = vidc_wait_surface(c, s);
 	if (status != VA_STATUS_SUCCESS)
 		goto out;
-	if (x < 0 || y < 0 || (x | y) & 1 || x + width > c->vs.cap_width ||
-	    y + height > c->vs.cap_height || x + width > img->width ||
+	if (x < 0 || y < 0 || (x | y) & 1 || x + width > s->width ||
+	    y + height > s->height || x + width > img->width ||
 	    y + height > img->height) {
 		status = VA_STATUS_ERROR_INVALID_PARAMETER;
 		goto out;
 	}
-	fd = c->vs.cap_fd[s->rt_index];
-	src = mmap(NULL, c->vs.cap_size, PROT_READ, MAP_SHARED, fd, 0);
+	fd = s->fd;
+	src = mmap(NULL, s->size, PROT_READ, MAP_SHARED, fd, 0);
 	if (src == MAP_FAILED) {
 		status = VA_STATUS_ERROR_OPERATION_FAILED;
 		goto out;
@@ -1375,14 +1413,14 @@ static VAStatus vidc_get_image(VADriverContextP ctx, VASurfaceID surface, int x,
 	w = width;
 	for (row = 0; row < height; row++)
 		memcpy(b->data + (size_t)(y + row) * img->pitch + x,
-		       src + (size_t)(y + row) * c->vs.cap_stride + x, w);
+		       src + (size_t)(y + row) * s->stride + x, w);
 	for (row = 0; row < (height + 1) / 2; row++)
 		memcpy(b->data + img->uv_offset + (size_t)(y / 2 + row) * img->pitch + x,
-		       src + (size_t)c->vs.cap_stride * c->vs.cap_height +
-		       (size_t)(y / 2 + row) * c->vs.cap_stride + x, w);
+		       src + (size_t)s->stride * s->rows +
+		       (size_t)(y / 2 + row) * s->stride + x, w);
 	sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
 	ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
-	munmap((void *)src, c->vs.cap_size);
+	munmap((void *)src, s->size);
 out:
 	pthread_mutex_unlock(&drv->lock);
 	return status;
