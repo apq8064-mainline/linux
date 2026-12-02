@@ -80,6 +80,14 @@
 		};
 	};
 
+	usb_vbus_extcon: usb-vbus {
+		compatible = "linux,extcon-usb-gpio";
+		pinctrl-names = "default";
+		pinctrl-0 = <&usb_vbus_default>;
+		/* SMB345 ACOK stays available while the USB PHY is off. */
+		vbus-gpios = <&tlmm_pinmux 23 GPIO_ACTIVE_LOW>;
+	};
+
 	sound {
 		compatible = "qcom,apq8064-tabla-snd-card";
 		model = "apq8064-tabla";
@@ -453,12 +461,14 @@
 };
 
 &usb_hs1_phy {
+	extcon = <&usb_vbus_extcon>;
 	v3p3-supply = <&pm8921_l3>;
 	v1p8-supply = <&pm8921_l4>;
 };
 
 /* OTG */
 &usb1 {
+	extcon = <&usb_vbus_extcon>;
 	dr_mode = "otg";
 	status = "okay";
 };
@@ -530,6 +540,14 @@
 };
 
 &tlmm_pinmux {
+	usb_vbus_default: usb-vbus-default-state {
+		pins = "gpio23";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		input-enable;
+	};
+
 	slimbus_default_state: slimbus-default-state {
 		pins = "gpio40", "gpio41";
 		function = "slimbus";
