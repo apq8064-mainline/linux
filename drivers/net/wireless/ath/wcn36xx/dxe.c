@@ -744,7 +744,6 @@ void wcn36xx_dxe_free_mem_pools(struct wcn36xx *wcn)
 }
 
 int wcn36xx_dxe_tx_frame(struct wcn36xx *wcn,
-			 struct wcn36xx_vif *vif_priv,
 			 struct wcn36xx_tx_bd *bd,
 			 struct sk_buff *skb,
 			 bool is_low)
@@ -830,11 +829,10 @@ int wcn36xx_dxe_tx_frame(struct wcn36xx *wcn,
 	desc_bd->ctrl = ch->ctrl_bd;
 
 	/*
-	 * When connected and trying to send data frame chip can be in sleep
-	 * mode and writing to the register will not wake up the chip. Instead
-	 * notify chip about new frame through SMSM bus.
+	 * BMPS can gate the datapath for both TX channels. Notify firmware
+	 * through SMSM instead of writing a register on the sleeping block.
 	 */
-	if (is_low &&  vif_priv->pw_state == WCN36XX_BMPS) {
+	if (READ_ONCE(wcn->chip_bmps)) {
 		qcom_smem_state_update_bits(wcn->tx_rings_empty_state,
 					    WCN36XX_SMSM_WLAN_TX_ENABLE,
 					    WCN36XX_SMSM_WLAN_TX_ENABLE);

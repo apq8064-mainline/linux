@@ -30,6 +30,7 @@ int wcn36xx_pmc_enter_bmps_state(struct wcn36xx *wcn,
 	if (!ret) {
 		wcn36xx_dbg(WCN36XX_DBG_PMC, "Entered BMPS\n");
 		vif_priv->pw_state = WCN36XX_BMPS;
+		WRITE_ONCE(wcn->chip_bmps, true);
 		vif_priv->bmps_fail_ct = 0;
 		vif->driver_flags |= IEEE80211_VIF_BEACON_FILTER;
 	} else {
@@ -52,6 +53,7 @@ int wcn36xx_pmc_exit_bmps_state(struct wcn36xx *wcn,
 				struct ieee80211_vif *vif)
 {
 	struct wcn36xx_vif *vif_priv = wcn36xx_vif_to_priv(vif);
+	int ret;
 
 	if (WCN36XX_BMPS != vif_priv->pw_state) {
 		/* Unbalanced call or last BMPS enter failed */
@@ -59,7 +61,11 @@ int wcn36xx_pmc_exit_bmps_state(struct wcn36xx *wcn,
 			    "Not in BMPS mode, no need to exit\n");
 		return -EALREADY;
 	}
-	wcn36xx_smd_exit_bmps(wcn, vif);
+	ret = wcn36xx_smd_exit_bmps(wcn, vif);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(wcn->chip_bmps, false);
 	vif_priv->pw_state = WCN36XX_FULL_POWER;
 	vif->driver_flags &= ~IEEE80211_VIF_BEACON_FILTER;
 	return 0;

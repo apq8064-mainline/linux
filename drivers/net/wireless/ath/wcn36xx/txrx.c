@@ -694,7 +694,7 @@ int wcn36xx_start_tx(struct wcn36xx *wcn,
 	buff_to_be(&bd, sizeof(bd)/sizeof(u32));
 	bd.tx_bd_sign = 0xbdbdbdbd;
 
-	ret = wcn36xx_dxe_tx_frame(wcn, vif_priv, &bd, skb, is_low);
+	ret = wcn36xx_dxe_tx_frame(wcn, &bd, skb, is_low);
 	if (unlikely(ret && ack_ind)) {
 		/* If the skb has not been transmitted, resume TX queue */
 		ieee80211_wake_queues(wcn->hw);

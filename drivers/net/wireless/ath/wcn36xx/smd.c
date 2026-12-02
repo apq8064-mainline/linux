@@ -661,6 +661,8 @@ int wcn36xx_smd_start(struct wcn36xx *wcn)
 		goto out;
 	}
 
+	WRITE_ONCE(wcn->chip_bmps, false);
+
 out:
 	mutex_unlock(&wcn->hal_mutex);
 	return ret;
