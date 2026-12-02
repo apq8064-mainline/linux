@@ -411,10 +411,6 @@ static int wcn36xx_start(struct ieee80211_hw *hw)
 
 	wcn36xx_debugfs_init(wcn);
 
-	INIT_LIST_HEAD(&wcn->vif_list);
-	spin_lock_init(&wcn->dxe_lock);
-	spin_lock_init(&wcn->survey_lock);
-
 	schedule_delayed_work(&wcn->tx_watchdog, msecs_to_jiffies(2000));
 
 	mutex_unlock(&wcn->conf_mutex);
@@ -1745,6 +1741,9 @@ static int wcn36xx_probe(struct platform_device *pdev)
 	mutex_init(&wcn->conf_mutex);
 	mutex_init(&wcn->hal_mutex);
 	mutex_init(&wcn->scan_lock);
+	INIT_LIST_HEAD(&wcn->vif_list);
+	spin_lock_init(&wcn->dxe_lock);
+	spin_lock_init(&wcn->survey_lock);
 	__skb_queue_head_init(&wcn->amsdu);
 
 	/*
