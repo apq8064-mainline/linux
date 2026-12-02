@@ -50,7 +50,26 @@ static int bq27xxx_battery_i2c_read(struct bq27xxx_device_info *di, u8 reg,
 		msg[1].len = 2;
 
 	do {
-		ret = i2c_transfer(client->adapter, msg, ARRAY_SIZE(msg));
+		if (di->chip == BQ27541) {
+			/* Keep the register selection across STOP-separated reads. */
+			i2c_lock_bus(client->adapter, I2C_LOCK_SEGMENT);
+			/* BQ27541 needs at least 66 us between STOP and START. */
+			usleep_range(66, 100);
+			ret = __i2c_transfer(client->adapter, &msg[0], 1);
+			if (ret == 1) {
+				usleep_range(66, 100);
+				ret = __i2c_transfer(client->adapter, &msg[1], 1);
+				if (ret == 1)
+					ret = ARRAY_SIZE(msg);
+				else if (ret >= 0)
+					ret = -EIO;
+			} else if (ret >= 0) {
+				ret = -EIO;
+			}
+			i2c_unlock_bus(client->adapter, I2C_LOCK_SEGMENT);
+		} else {
+			ret = i2c_transfer(client->adapter, msg, ARRAY_SIZE(msg));
+		}
 		if (ret == -EBUSY && ++retry < 3) {
 			/* sleep 10 milliseconds when busy */
 			usleep_range(10000, 11000);
@@ -61,6 +80,8 @@ static int bq27xxx_battery_i2c_read(struct bq27xxx_device_info *di, u8 reg,
 
 	if (ret < 0)
 		return ret;
+	if (ret != ARRAY_SIZE(msg))
+		return -EIO;
 
 	if (!single)
 		ret = get_unaligned_le16(data);
