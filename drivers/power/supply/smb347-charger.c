@@ -9,6 +9,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -16,6 +17,8 @@
 #include <linux/interrupt.h>
 #include <linux/i2c.h>
 #include <linux/power_supply.h>
+#include <linux/mutex.h>
+#include <linux/workqueue.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
@@ -194,6 +197,9 @@
  * values, pass in %SMB3XX_TEMP_USE_DEFAULT instead.
  */
 struct smb347_charger {
+	struct delayed_work poll_work;
+	struct mutex lock;
+	unsigned int last_status;
 	struct device		*dev;
 	struct regmap		*regmap;
 	struct power_supply	*mains;
@@ -1092,6 +1098,41 @@ static int smb347_get_charging_status(struct smb347_charger *smb,
 	return status;
 }
 
+/* Boards without a STAT interrupt still need cable and charging updates. */
+static void smb347_poll(struct work_struct *work)
+{
+	struct smb347_charger *smb = container_of(to_delayed_work(work),
+						struct smb347_charger, poll_work);
+	unsigned int status;
+	bool changed = false;
+	int ret;
+
+	mutex_lock(&smb->lock);
+	ret = smb347_update_ps_status(smb);
+	if (ret >= 0) {
+		changed = ret;
+		if (changed)
+			smb347_start_stop_charging(smb);
+	}
+
+	ret = regmap_read(smb->regmap, STAT_C, &status);
+	if (!ret && status != smb->last_status) {
+		smb->last_status = status;
+		changed = true;
+	}
+	mutex_unlock(&smb->lock);
+
+	if (changed) {
+		if (smb->use_usb)
+			power_supply_changed(smb->usb);
+		if (smb->use_mains)
+			power_supply_changed(smb->mains);
+	}
+
+	queue_delayed_work(system_freezable_wq, &smb->poll_work,
+			   msecs_to_jiffies(5000));
+}
+
 static int smb347_get_property_locked(struct power_supply *psy,
 				      enum power_supply_property prop,
 				      union power_supply_propval *val)
@@ -1172,7 +1213,9 @@ static int smb347_get_property(struct power_supply *psy,
 	if (!smb->irq_unsupported)
 		disable_irq(client->irq);
 
+	mutex_lock(&smb->lock);
 	ret = smb347_get_property_locked(psy, prop, val);
+	mutex_unlock(&smb->lock);
 
 	if (!smb->irq_unsupported)
 		enable_irq(client->irq);
@@ -1291,7 +1334,7 @@ static int smb347_get_battery_info(struct smb347_charger *smb)
 		supply = smb->usb;
 
 	err = power_supply_get_battery_info(supply, &info);
-	if (err == -ENXIO || err == -ENODEV)
+	if (err == -ENXIO || err == -ENODEV || err == -ENOENT)
 		return 0;
 	if (err)
 		return err;
@@ -1540,6 +1583,7 @@ static int smb347_probe(struct i2c_client *client)
 	smb = devm_kzalloc(dev, sizeof(*smb), GFP_KERNEL);
 	if (!smb)
 		return -ENOMEM;
+	mutex_init(&smb->lock);
 	smb->dev = &client->dev;
 	smb->id = id->driver_data;
 	i2c_set_clientdata(client, smb);
@@ -1592,6 +1636,14 @@ static int smb347_probe(struct i2c_client *client)
 		return PTR_ERR(smb->usb_rdev);
 	}
 
+	if (smb->irq_unsupported) {
+		ret = devm_delayed_work_autocancel(dev, &smb->poll_work,
+						 smb347_poll);
+		if (ret)
+			return ret;
+		queue_delayed_work(system_freezable_wq, &smb->poll_work, 0);
+	}
+
 	return 0;
 }
 
@@ -1599,6 +1651,8 @@ static void smb347_remove(struct i2c_client *client)
 {
 	struct smb347_charger *smb = i2c_get_clientdata(client);
 
+	if (smb->irq_unsupported)
+		cancel_delayed_work_sync(&smb->poll_work);
 	smb347_usb_vbus_regulator_disable(smb->usb_rdev);
 	smb347_irq_disable(smb);
 }
