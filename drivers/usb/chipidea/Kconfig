@@ -41,6 +41,8 @@ config USB_CHIPIDEA_PCI
 
 config USB_CHIPIDEA_MSM
 	tristate "Enable MSM hsusb glue driver" if EXPERT
+	select POWER_SUPPLY
+	select USB_ULPI_BUS
 	default USB_CHIPIDEA
 
 config USB_CHIPIDEA_NPCM
