@@ -357,6 +357,9 @@ static int wcn36xx_start(struct ieee80211_hw *hw)
 
 	wcn36xx_dbg(WCN36XX_DBG_MAC, "mac start\n");
 
+	/* Recovery also reconfigures firmware and DXE under conf_mutex. */
+	mutex_lock(&wcn->conf_mutex);
+
 	/* SMD initialization */
 	ret = wcn36xx_smd_open(wcn);
 	if (ret) {
@@ -414,6 +417,7 @@ static int wcn36xx_start(struct ieee80211_hw *hw)
 
 	schedule_delayed_work(&wcn->tx_watchdog, msecs_to_jiffies(2000));
 
+	mutex_unlock(&wcn->conf_mutex);
 	return 0;
 
 out_smd_stop:
@@ -425,6 +429,7 @@ out_free_dxe_pool:
 out_smd_close:
 	wcn36xx_smd_close(wcn);
 out_err:
+	mutex_unlock(&wcn->conf_mutex);
 	return ret;
 }
 
@@ -435,6 +440,8 @@ static void wcn36xx_stop(struct ieee80211_hw *hw, bool suspend)
 	wcn36xx_dbg(WCN36XX_DBG_MAC, "mac stop\n");
 
 	cancel_delayed_work_sync(&wcn->tx_watchdog);
+
+	mutex_lock(&wcn->conf_mutex);
 
 	mutex_lock(&wcn->scan_lock);
 	if (wcn->scan_req) {
@@ -454,6 +461,7 @@ static void wcn36xx_stop(struct ieee80211_hw *hw, bool suspend)
 
 	wcn36xx_dxe_free_mem_pools(wcn);
 	wcn36xx_dxe_free_ctl_blks(wcn);
+	mutex_unlock(&wcn->conf_mutex);
 }
 
 static void wcn36xx_change_ps(struct wcn36xx *wcn, bool enable)
