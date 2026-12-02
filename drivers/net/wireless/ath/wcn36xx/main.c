@@ -286,10 +286,10 @@ static void wcn36xx_tx_recover(struct wcn36xx *wcn, const char *reason)
 	__skb_queue_purge(&wcn->amsdu);
 	wcn36xx_dxe_tx_purge(wcn);
 
-	/* Same sequence a driver reload performs */
+	/* Reset DXE before HAL_STOP can power down its registers. */
+	wcn36xx_dxe_deinit(wcn);
 	if (wcn36xx_smd_stop(wcn))
 		wcn36xx_err("smd_stop failed during recovery\n");
-	wcn36xx_dxe_deinit(wcn);
 	if (wcn36xx_smd_start(wcn))
 		wcn36xx_err("smd_start failed during recovery\n");
 	if (wcn36xx_dxe_init(wcn))
