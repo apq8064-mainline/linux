@@ -917,9 +917,10 @@ bool wcn36xx_dxe_tx_is_empty(struct wcn36xx *wcn)
  * if they had been transmitted.  Used to reset the TX state when the
  * firmware stops completing TX operations (stuck TX).
  *
- * Called with the mac80211 queues stopped.
+ * Called with mac80211 queues stopped, DXE reset, IRQs freed and the
+ * TX acknowledgement timer synchronously deleted.
  */
-void wcn36xx_dxe_tx_purge(struct wcn36xx *wcn)
+static void wcn36xx_dxe_tx_purge(struct wcn36xx *wcn)
 {
 	struct wcn36xx_dxe_ch *chs[2];
 	struct wcn36xx_dxe_ctl *ctl, *start;
@@ -1142,16 +1143,13 @@ void wcn36xx_dxe_deinit(struct wcn36xx *wcn)
 
 	free_irq(wcn->tx_irq, wcn);
 	free_irq(wcn->rx_irq, wcn);
-	timer_delete(&wcn->tx_ack_timer);
-
-	if (wcn->tx_ack_skb) {
-		ieee80211_tx_status_irqsafe(wcn->hw, wcn->tx_ack_skb);
-		wcn->tx_ack_skb = NULL;
-	}
+	timer_delete_sync(&wcn->tx_ack_timer);
 
 	/* Put the DXE block into reset before freeing memory */
 	reg_data = WCN36XX_DXE_REG_RESET;
 	wcn36xx_dxe_write_register(wcn, WCN36XX_DXE_REG_CSR_RESET, reg_data);
+
+	wcn36xx_dxe_tx_purge(wcn);
 
 	wcn36xx_dxe_ch_free_skbs(wcn, &wcn->dxe_rx_l_ch);
 	wcn36xx_dxe_ch_free_skbs(wcn, &wcn->dxe_rx_h_ch);
