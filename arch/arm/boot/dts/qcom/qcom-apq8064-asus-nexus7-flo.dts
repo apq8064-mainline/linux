@@ -158,8 +158,6 @@
 		compatible = "summit,smb345";
 		reg = <0x6a>;
 		summit,enable-usb-charging;
-		summit,usb-current-limit-microamp = <1000000>;
-		power-supplies = <&usb_connector>;
 	};
 
 	bq27541@55 {
@@ -479,12 +477,6 @@
 	extcon = <&usb_vbus_extcon>;
 	dr_mode = "otg";
 	status = "okay";
-
-	usb_connector: connector {
-		compatible = "usb-b-connector";
-		label = "micro-USB";
-		type = "micro";
-	};
 };
 
 &riva {
