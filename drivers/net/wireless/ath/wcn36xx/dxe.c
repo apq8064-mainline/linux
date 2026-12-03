@@ -923,12 +923,13 @@ void wcn36xx_dxe_tx_purge(struct wcn36xx *wcn)
 {
 	struct wcn36xx_dxe_ch *chs[2];
 	struct wcn36xx_dxe_ctl *ctl, *start;
+	unsigned long flags;
 	int i;
 
 	chs[0] = &wcn->dxe_tx_l_ch;
 	chs[1] = &wcn->dxe_tx_h_ch;
 
-	spin_lock(&wcn->dxe_lock);
+	spin_lock_irqsave(&wcn->dxe_lock, flags);
 	if (wcn->tx_ack_skb) {
 		struct ieee80211_tx_info *info =
 			IEEE80211_SKB_CB(wcn->tx_ack_skb);
@@ -937,11 +938,10 @@ void wcn36xx_dxe_tx_purge(struct wcn36xx *wcn)
 		ieee80211_tx_status_irqsafe(wcn->hw, wcn->tx_ack_skb);
 		wcn->tx_ack_skb = NULL;
 	}
-	spin_unlock(&wcn->dxe_lock);
+	spin_unlock_irqrestore(&wcn->dxe_lock, flags);
 
 	for (i = 0; i < 2; i++) {
 		struct wcn36xx_dxe_ch *ch = chs[i];
-		unsigned long flags;
 
 		spin_lock_irqsave(&ch->lock, flags);
 		start = ch->head_blk_ctl;
