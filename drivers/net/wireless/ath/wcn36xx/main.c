@@ -284,7 +284,6 @@ static void wcn36xx_tx_recover(struct wcn36xx *wcn, const char *reason)
 
 	ieee80211_stop_queues(wcn->hw);
 	__skb_queue_purge(&wcn->amsdu);
-	wcn36xx_dxe_tx_purge(wcn);
 
 	/* Reset DXE before HAL_STOP can power down its registers. */
 	wcn36xx_dxe_deinit(wcn);
