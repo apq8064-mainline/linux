@@ -23,6 +23,7 @@ static int mdp4_hw_init(struct msm_kms *kms)
 	unsigned long clk;
 
 	pm_runtime_get_sync(dev->dev);
+	mdp4_enable(mdp4_kms);
 
 	if (mdp4_kms->rev > 1) {
 		mdp4_write(mdp4_kms, REG_MDP4_CS_CONTROLLER0, 0x0707ffff);
@@ -69,6 +70,7 @@ static int mdp4_hw_init(struct msm_kms *kms)
 	if (mdp4_kms->rev > 1)
 		mdp4_write(mdp4_kms, REG_MDP4_RESET_STATUS, 1);
 
+	mdp4_disable(mdp4_kms);
 	pm_runtime_put_sync(dev->dev);
 
 	return 0;
