@@ -934,6 +934,18 @@
 	};
 };
 
+&imem {
+	reboot-mode {
+		compatible = "syscon-reboot-mode";
+		offset = <0x65c>;
+
+		mode-normal = <0x12345678>;
+		mode-bootloader = <0x77665500>;
+		mode-recovery = <0x77665502>;
+		mode-download = <0x12345671>;
+	};
+};
+
 &mdp {
 	status = "okay";
 };
