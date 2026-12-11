@@ -456,6 +456,9 @@ static int dsi_pll_28nm_8960_init(struct msm_dsi_phy *phy)
 
 	phy->vco_hw = &pll_28nm->clk_hw;
 
+	/* TODO: Remove this when we have proper display handover support */
+	msm_dsi_phy_pll_save_state(phy);
+
 	return 0;
 }
 
