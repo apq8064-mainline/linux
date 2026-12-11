@@ -1275,7 +1275,7 @@ static int max77693_muic_probe(struct platform_device *pdev)
 	} else {
 		info->path_usb = MAX77693_CONTROL1_SW_USB;
 		info->path_uart = MAX77693_CONTROL1_SW_UART;
-		delay_jiffies = msecs_to_jiffies(DELAY_MS_DEFAULT);
+		delay_jiffies = 0;
 	}
 
 	/* Set initial path for UART when JIG is connected to get serial logs */
