@@ -1066,6 +1066,7 @@
 		input-enable;
 		bias-pull-up;
 		power-source = <PM8921_GPIO_S4>;
+		qcom,no-inversion;
 	};
 
 	/*
