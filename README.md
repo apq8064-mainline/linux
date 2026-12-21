@@ -34,13 +34,9 @@ For manual builds, start with the kernel's
 [Kbuild documentation](Documentation/kbuild/index.rst). The Nura kernel
 package uses LLVM with `ARCH=arm` and `LLVM=1`.
 
-You also get some packages for Nura:
-
-- `device/testing/linux-postmarketos-qcom-apq8064/`: kernel package, pinned
-  kernel revision, and distribution configuration.
-- `device/testing/device-samsung-jflte/` and
-  `device/testing/device-asus-flo/`: device integration and boot image settings.
-- `device/testing/firmware-samsung-jflte/`: jflte firmware packaging and extraction.
+Device packages and userland configuration are included in [devices/](devices/README.md).
+Copy the packages into Nura's `device/testing/` directory, or reuse the audio,
+camera, and boot configuration in your own distribution.
 
 ## Reporting problems and contributing
 

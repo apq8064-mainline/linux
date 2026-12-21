@@ -1,0 +1,8 @@
+---
+version: 1
+configuration:
+  pipelines:
+    simple:
+      supported_devices:
+        - driver: qcom-camss
+          software_isp: false

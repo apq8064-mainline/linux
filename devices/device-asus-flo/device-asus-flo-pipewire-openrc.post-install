@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+while IFS=: read -r username password uid gid gecos userhome shell; do
+	case "$uid" in
+		''|*[!0-9]*) continue ;;
+	esac
+	[ "$uid" -ge 1000 ] || continue
+	case "$userhome" in
+		/home/*) ;;
+		*) continue ;;
+	esac
+	[ -d "$userhome" ] || continue
+
+	su -s /bin/sh -c '
+		runlevel="$HOME/.config/rc/runlevels/default"
+		mkdir -p "$runlevel"
+		for service in pipewire wireplumber pipewire-pulse; do
+			ln -snf "/etc/user/init.d/$service" "$runlevel/$service"
+		done
+	' "$username"
+done < /etc/passwd

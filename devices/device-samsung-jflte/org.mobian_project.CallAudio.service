@@ -1,0 +1,6 @@
+# When there's no modem available, callaudiod messes up the earplug audio config
+# When disabled, we can	plug/unplug earplugs and it switches back to rear audio	properly
+# should be fixed upstream probably
+[D-BUS Service]
+Name=org.mobian_project.CallAudio
+Exec=/bin/false

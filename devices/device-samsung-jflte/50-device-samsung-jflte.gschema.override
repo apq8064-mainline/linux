@@ -1,0 +1,3 @@
+# Gnome snapshot video hardware encoding is disabled by default at the moment
+[org.gnome.Snapshot]
+enable-hardware-encoding=true

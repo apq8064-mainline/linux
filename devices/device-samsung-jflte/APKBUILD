@@ -1,0 +1,160 @@
+# Reference: <https://nura.eco/devicepkg>
+maintainer="Alex-min <contact@alex-min.fr>"
+pkgname=device-samsung-jflte
+pkgver=8
+pkgrel=0
+pkgdesc="Samsung Galaxy S4"
+url="https://nura.eco"
+arch="armv7"
+license="MIT"
+depends="
+	alsa-ucm-conf
+	evtest
+	firmware-qcom-adreno-a300
+	firmware-samsung-jflte
+	libva-msm-vidc
+	linux-firmware-brcm
+	linux-postmarketos-qcom-apq8064
+	lk2nd-msm8960
+	mkbootimg
+	msm-firmware-loader
+	postmarketos-base
+	postmarketos-base-ui-audio-backend-pipewire
+"
+replaces="callaudiod"
+makedepends="devicepkg-dev"
+subpackages="
+	$pkgname-lomiri-openrc:lomiri_openrc
+	$pkgname-lomiri:lomiri
+	$pkgname-phosh:phosh
+	$pkgname-pipewire-openrc:pipewire_openrc
+	$pkgname-pipewire:pipewire
+	$pkgname-xfce:xfce"
+source="
+	50-device-samsung-jflte.gschema.override
+	deviceinfo
+	device-samsung-jflte-lomiri.post-install
+	gstreamer-codec-ranks.sh
+	kernel-cmdline.conf
+	libcamera-configuration.yaml
+	lomiri-init.sh
+	lomiri_power_key_service_openrc
+	lomiri_power_button_suspend
+	modules-initfs
+	org.mobian_project.CallAudio.service
+	ucm/apq8064-tabla.conf
+	ucm/HiFi.conf
+	wireplumber-camera.conf
+	xfce-phone-tweaks.desktop
+	xfce-phone-tweaks.sh
+"
+options="!archcheck !check"
+install="
+	$pkgname-lomiri.post-install
+	$pkgname-pipewire-openrc.post-install
+	$pkgname-pipewire-openrc.post-upgrade
+"
+
+
+build() {
+	devicepkg_build $startdir $pkgname
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+
+	install -Dm644 "$srcdir"/libcamera-configuration.yaml \
+		"$pkgdir"/etc/libcamera/configuration.yaml
+
+	install -Dm644 "$srcdir"/apq8064-tabla.conf \
+		"$pkgdir"/usr/share/alsa/ucm2/conf.d/apq8064-tabla/apq8064-tabla.conf
+	install -Dm644 "$srcdir"/HiFi.conf \
+		"$pkgdir"/usr/share/alsa/ucm2/conf.d/apq8064-tabla/HiFi.conf
+
+	install -Dm644 "$srcdir"/gstreamer-codec-ranks.sh \
+		"$pkgdir"/etc/profile.d/gstreamer-codec-ranks.sh
+
+	install -Dm644 -t "$pkgdir"/etc/profile.d/ \
+		"$srcdir"/lomiri-init.sh
+
+	install -Dm644 -t "$pkgdir"/usr/bin/ \
+		"$srcdir"/lomiri_power_button_suspend
+
+	install -Dm744 "$srcdir"/lomiri_power_key_service_openrc \
+		"$pkgdir"/etc/init.d/lomiri-power-key
+
+	# When there's no modem available, callaudiod messes up the earplug audio config
+	# When disabled, we can plug/unplug earplugs and it switches back to rear audio properly
+	# should be fixed upstream probably
+	install -Dm644 "$srcdir"/org.mobian_project.CallAudio.service \
+		"$pkgdir"/usr/share/dbus-1/services/org.mobian_project.CallAudio.service
+}
+
+lomiri() {
+	install_if="$pkgname=$pkgver-r$pkgrel postmarketos-ui-lomiri"
+	amove etc/profile.d/lomiri-init.sh
+	amove usr/bin/lomiri_power_button_suspend
+}
+
+lomiri_openrc() {
+	install_if="$pkgname=$pkgver-r$pkgrel postmarketos-ui-lomiri openrc"
+
+	amove etc/init.d/lomiri-power-key
+}
+
+phosh() {
+	install_if="$pkgname=$pkgver-r$pkgrel postmarketos-ui-phosh"
+
+	install -Dm644 "$srcdir"/50-device-samsung-jflte.gschema.override \
+		"$subpkgdir"/usr/share/glib-2.0/schemas/50-device-samsung-jflte.gschema.override
+}
+
+pipewire() {
+	install_if="$pkgname=$pkgver-r$pkgrel pipewire wireplumber"
+	depends="pipewire-spa-libcamera"
+
+	install -Dm644 "$srcdir"/wireplumber-camera.conf \
+		"$subpkgdir"/usr/share/wireplumber/wireplumber.conf.d/51-jflte-camera.conf
+}
+
+pipewire_openrc() {
+	pkgdesc="OpenRC user services for S4 audio"
+	install_if="$pkgname=$pkgver-r$pkgrel postmarketos-base-ui-audio-backend-pipewire openrc"
+	depends="pipewire-openrc pipewire-pulse-openrc wireplumber-openrc"
+
+	local service
+	local runlevel="$subpkgdir/etc/skel/.config/rc/runlevels/default"
+	mkdir -p "$runlevel"
+	for service in pipewire wireplumber pipewire-pulse; do
+		ln -s "/etc/user/init.d/$service" "$runlevel/$service"
+	done
+}
+
+xfce() {
+	install_if="$pkgname=$pkgver-r$pkgrel postmarketos-ui-xfce4"
+
+	install -Dm755 "$srcdir"/xfce-phone-tweaks.sh \
+		"$subpkgdir"/usr/bin/xfce-phone-tweaks.sh
+
+	install -Dm644 "$srcdir"/xfce-phone-tweaks.desktop \
+		"$subpkgdir"/etc/xdg/autostart/xfce-phone-tweaks.desktop
+}
+
+sha512sums="
+a16b82ba60238634fa531ad1cc55ee7b2f57ad8cb7b296933f2310cbfe3f080fff1d95369fa2d2028689387a0b8397d687b1c1a143672daaaad5ca1df05d12ad  50-device-samsung-jflte.gschema.override
+8321b76407e0928fb4a26d4763d7a3a7a6f4cf71d4c59119c2069c934afdb5f3992fa9d65a804efb5d768f16ac9c3f2c555ea0f1c3813d309a51734764b8f86d  deviceinfo
+568ad708d6844512f8e24ded91762671e1a5b9ecfd4c6fd52f5ec9fa1c7c2cf692ebd803117aa451e4e2ea7612eed1ecaf2b9cc2367998025cfacb170058f32d  device-samsung-jflte-lomiri.post-install
+a4eddc2cd79dd4e8c62cf9150edf069eafcb2e42254c52512ec1aa3242046b0d6b48f01059c7f1aabfc08918bafd55dc25fa888f2eb9d21f8aca00bac7b3cdde  gstreamer-codec-ranks.sh
+cfec8e8254a4a835f96bfbff09724474b4100e54cfadc96dce2925b3e2d725984967284de2023b5136508fcbf2217b1b6bb202fcb57d0403f2373a360f4c933a  kernel-cmdline.conf
+f953fda4d65ec019d3019211adf32cd037fded1c9b0a8343161ca5dcc88b52835a2fec14bf276a0f3ba5776ddee31ed4c6931337e9f5311ae49ccb98d4781f03  libcamera-configuration.yaml
+9ca7f02064767ad912e74b0b4762f6fe975a81d536e4515607fda48473de7512eda0d8331809263e90ce567a8ec2d091bbdcd5887303ac330a4668f18681afb1  lomiri-init.sh
+dc9ea2fdc979db4d40f9fc1bf793dc1cb4a519278e6c4b6d1061adfc9acf76b159d76e602fc83e5e2940eb73252776e056b897d15c660227fe11d3922617ca64  lomiri_power_key_service_openrc
+96b5093df4e89bc6d4295864ab5d7f2c917e0d482ab0d3c7335a35ad6a74a2415fd65e8c4d24a280b8f3eac6240ca9d8455a2c387a991f72b180421524338580  lomiri_power_button_suspend
+f627d473ccfc01f39ed7b1345c2795af0cd358b4738d202e53fbae07c605d239f9139b034c5a29411bafe368b92a44c756e2bd029246b385d6397f519af8ff7c  modules-initfs
+c5ec177b1e2fdae7f20957730b21071aa002e4d72452bac73a0aad57c08b0a1d9ebc6ae942881c4baec185709137653d479b5a7cdccc46ea6c3da41b979962b5  org.mobian_project.CallAudio.service
+de55eeb2b000e290eab1a6efb8cfd70b5ba5fa1f786abce2a39d40ea0d6371d823ec24448d5f459a5837001fb69a22a928d2e8e26acb8efe90f8616bc543f92e  apq8064-tabla.conf
+d3916ae8d7becf5d07928b3931c439eb9d7aa09df8acfc43ad069e7639bce57d80dda9a6b4bba4ad1890c4bcf1921633697dc3d95b032ce151f9b0ca17001c94  HiFi.conf
+8f63629349f8fced4a795bb3884e97ec49c81e4659d8bfc400183dc8d858a5669ea84dd7bf66f959c6de5816dc9c5d6820acafad100448dfec873a16ee9e6312  wireplumber-camera.conf
+2d9c82df7faa4c89350e634acfac533650ebce8e10a887d217ae7b9f820514b3347f1b2bccf1524bbdd32470665ba290cb6aace3262d396659bf2f580bba0fc6  xfce-phone-tweaks.desktop
+60d78e7b5da086c8bba9c1b1905e35776e3e049cbcb6e0fcbb4b373b9a0122ff9561102ab78134a346ea3d950462e6948761507cf23f9699273b7516d4ab904b  xfce-phone-tweaks.sh
+"
