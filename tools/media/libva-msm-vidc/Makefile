@@ -13,11 +13,16 @@ all: $(TARGET)
 
 SRCS     := src/msm_vidc_drv_video.c src/h264_headers.c src/v4l2_session.c
 
-$(TARGET): $(SRCS) src/h264_headers.h src/v4l2_session.h
-	$(CC) $(CFLAGS) $(VA_CFLAGS) $(WARN) -fPIC -fvisibility=hidden -shared -pthread \
-		-o $@ $(SRCS)
+OBJS     := $(SRCS:.c=.o)
+
+$(TARGET): $(OBJS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -shared -pthread -o $@ $(OBJS)
+
+%.o: %.c src/h264_headers.h src/v4l2_session.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(VA_CFLAGS) $(WARN) -fPIC -fvisibility=hidden -pthread \
+		-c -o $@ $<
 
 clean:
-	rm -f $(TARGET)
+	rm -f $(TARGET) $(OBJS)
 
 .PHONY: all clean
